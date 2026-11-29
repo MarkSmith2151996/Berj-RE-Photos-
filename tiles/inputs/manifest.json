@@ -1,0 +1,203 @@
+{
+  "source": "input/fraser/original.jpg",
+  "source_size": [
+    5280,
+    3956
+  ],
+  "grid": 4,
+  "overlap_fraction": 0.1,
+  "tiles": [
+    {
+      "row": 0,
+      "col": 0,
+      "box": [
+        0,
+        0,
+        1452,
+        1088
+      ],
+      "tile": "tiles/inputs/r1c1-tile.png",
+      "context": "tiles/inputs/r1c1-context.png"
+    },
+    {
+      "row": 0,
+      "col": 1,
+      "box": [
+        1254,
+        0,
+        2706,
+        1088
+      ],
+      "tile": "tiles/inputs/r1c2-tile.png",
+      "context": "tiles/inputs/r1c2-context.png"
+    },
+    {
+      "row": 0,
+      "col": 2,
+      "box": [
+        2574,
+        0,
+        4026,
+        1088
+      ],
+      "tile": "tiles/inputs/r1c3-tile.png",
+      "context": "tiles/inputs/r1c3-context.png"
+    },
+    {
+      "row": 0,
+      "col": 3,
+      "box": [
+        3828,
+        0,
+        5280,
+        1088
+      ],
+      "tile": "tiles/inputs/r1c4-tile.png",
+      "context": "tiles/inputs/r1c4-context.png"
+    },
+    {
+      "row": 1,
+      "col": 0,
+      "box": [
+        0,
+        940,
+        1452,
+        2028
+      ],
+      "tile": "tiles/inputs/r2c1-tile.png",
+      "context": "tiles/inputs/r2c1-context.png"
+    },
+    {
+      "row": 1,
+      "col": 1,
+      "box": [
+        1254,
+        940,
+        2706,
+        2028
+      ],
+      "tile": "tiles/inputs/r2c2-tile.png",
+      "context": "tiles/inputs/r2c2-context.png"
+    },
+    {
+      "row": 1,
+      "col": 2,
+      "box": [
+        2574,
+        940,
+        4026,
+        2028
+      ],
+      "tile": "tiles/inputs/r2c3-tile.png",
+      "context": "tiles/inputs/r2c3-context.png"
+    },
+    {
+      "row": 1,
+      "col": 3,
+      "box": [
+        3828,
+        940,
+        5280,
+        2028
+      ],
+      "tile": "tiles/inputs/r2c4-tile.png",
+      "context": "tiles/inputs/r2c4-context.png"
+    },
+    {
+      "row": 2,
+      "col": 0,
+      "box": [
+        0,
+        1928,
+        1452,
+        3016
+      ],
+      "tile": "tiles/inputs/r3c1-tile.png",
+      "context": "tiles/inputs/r3c1-context.png"
+    },
+    {
+      "row": 2,
+      "col": 1,
+      "box": [
+        1254,
+        1928,
+        2706,
+        3016
+      ],
+      "tile": "tiles/inputs/r3c2-tile.png",
+      "context": "tiles/inputs/r3c2-context.png"
+    },
+    {
+      "row": 2,
+      "col": 2,
+      "box": [
+        2574,
+        1928,
+        4026,
+        3016
+      ],
+      "tile": "tiles/inputs/r3c3-tile.png",
+      "context": "tiles/inputs/r3c3-context.png"
+    },
+    {
+      "row": 2,
+      "col": 3,
+      "box": [
+        3828,
+        1928,
+        5280,
+        3016
+      ],
+      "tile": "tiles/inputs/r3c4-tile.png",
+      "context": "tiles/inputs/r3c4-context.png"
+    },
+    {
+      "row": 3,
+      "col": 0,
+      "box": [
+        0,
+        2868,
+        1452,
+        3956
+      ],
+      "tile": "tiles/inputs/r4c1-tile.png",
+      "context": "tiles/inputs/r4c1-context.png"
+    },
+    {
+      "row": 3,
+      "col": 1,
+      "box": [
+        1254,
+        2868,
+        2706,
+        3956
+      ],
+      "tile": "tiles/inputs/r4c2-tile.png",
+      "context": "tiles/inputs/r4c2-context.png"
+    },
+    {
+      "row": 3,
+      "col": 2,
+      "box": [
+        2574,
+        2868,
+        4026,
+        3956
+      ],
+      "tile": "tiles/inputs/r4c3-tile.png",
+      "context": "tiles/inputs/r4c3-context.png"
+    },
+    {
+      "row": 3,
+      "col": 3,
+      "box": [
+        3828,
+        2868,
+        5280,
+        3956
+      ],
+      "tile": "tiles/inputs/r4c4-tile.png",
+      "context": "tiles/inputs/r4c4-context.png"
+    }
+  ]
+}
