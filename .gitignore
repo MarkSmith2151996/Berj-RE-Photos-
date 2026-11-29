@@ -4,3 +4,10 @@ vendor/
 tmp/
 .secrets/
 *.env*
+.venv/
+input/fraser/
+tiles/
+stage1/
+stage2/
+final/
+review/

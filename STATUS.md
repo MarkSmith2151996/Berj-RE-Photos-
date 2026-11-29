@@ -18,11 +18,17 @@
 ## Architecture
 
 - Phase 1 is a single-image atomic worker architecture.
+- `pipeline/` contains photo experiment helpers for contextual tile preparation/blending, SIFT plus bounded optical-flow registration, OCR-region sign-text restoration, seam/local-crop compositing, blind-review layout, and generation-log extraction.
 - `agents/editor-worker.md` defines the editing worker prompt for one-image jobs.
 - `agents/qa-reviewer.md` reserves the post-edit review role for Phase 2.
 - `schemas/edit-instruction.json` defines the job payload consumed by the worker.
 - `docs/gimp-mcp-setup.md` captures local worker setup guidance for GIMP and the MCP bridge.
 - `scripts/setup-gimp-headless.sh` bootstraps a future worker environment without being executed during scaffold.
+- `pipeline/prepare_and_blend.py`: prepares overlapping contextual crops and feather-blends generated tiles.
+- `pipeline/process_outputs.py`: registers generated images, restores candidate OCR text bounds, builds seam/local-crop outputs, and exports blind review sheets.
+- `pipeline/write_generation_log.py`: extracts time, dimensions, and output records from the RE-001 Codex sessions.
+- `pipeline/requirements.txt` and `pipeline/README.md`: Python dependencies and helper usage.
+- `input/fraser/`: RE-001 source and Berj target-look reference inputs.
 
 ## File Map
 
@@ -38,6 +44,7 @@
 
 ## Last 10 Changes
 
+- `RE-001`: added the image comparison helpers and ran Fraser Plaza A/B/C1/C2/C3 and Stage 2 experiments. Results, raw outputs, generation receipts, blind sheet and report are in the RE-001 task folder. Paired-tile checker was blocked by the configured GPT proxy timing out; generated variants show fidelity artifacts and are not production-approved.
 - `CT-059`: tested GPT-5.4 proxy image-output capability; chat completions returned only text with a sandbox image reference, while `/images/edits` and `/images/generations` returned 404.
 - `CT-039`: scaffolded the repository with README, STATUS, agent prompts, edit schema, setup guide, `.gitignore`, and bootstrap script for GIMP MCP worker setup.
 - `CT-040`: installed GIMP 2.10 plus xvfb on WSL, tested both MCP candidates, and documented that the atomic MCP workflow is blocked because both bridges require the GIMP 3 API.
@@ -48,3 +55,5 @@
 - The scaffold intentionally does not run GIMP or validate the MCP bridge yet because that is outside this task's scope.
 - WSL currently exposes `gimp 2.10.36`, not GIMP 3.x, and both tested MCP bridges require `Gimp 3.0` bindings.
 - The fallback bridge also depends on `python-fu-eval`, which was not available in the tested GIMP 2.10 batch path.
+- The `100.95.20.98:4096` GPT vision proxy timed out during RE-001; the requested automated tile-by-tile checker remains unverified. Manual preview scores are recorded as provisional only.
+- Codex image generation returned 1449×1085/1086 for the full image and tile calls, below the 5280×3956 source. Upscaling and masking were required; sign text, markings, and details still drifted in candidate outputs.
