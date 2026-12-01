@@ -72,6 +72,8 @@
 
 ## Last 10 Changes
 
+- RE-017: Fraser round-2 review inventory has 59 removals and one fixed corral. `pipeline/v3/lane1/round2.py`, `round2/` (under `pipeline/v3/`), `checks_v2/` and `lane5/round2.py` build instance outlines, protection/overlay, ranking and layered best-effort assembly on V1. The three-car smoke passed containment; no fill won blind review. See private RE-017/report.md before running the full lot.
+
 - `RE-012`: published review-only Fraser keep and paint maps, including unobstructed #36 corral traces. Verified zero overlap with lane 1 vehicle envelopes outside reviewed pole cores; paint continuation is disabled. See private RE-012/report.md.
 - `RE-013`: published 79 registered clean plates and 435 contained scores spanning all 41 legacy targets. Marked-area prompts led blind review; no legacy candidate passed both numeric and visual checks. The lane-1 removal subset has a separate rescore. Details: private RE-013/report.md.
 - `RE-011`: Fraser v3 lot polygon, numbered detector inventory, generous body/shadow envelopes and Berj car-rule decisions; evidence and measured results in private RE-011/report.md.

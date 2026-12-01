@@ -9,6 +9,10 @@ from lane5.common import CFG, ORIGINAL, REF, ROOT, V1, V3, X, digest, image, loa
 import cv2
 import numpy as np
 
+if len(sys.argv)>1 and sys.argv[1]=='--round2':
+    from lane5.round2 import main
+    main(sys.argv[2:]); sys.exit(0)
+
 run=Path(sys.argv[1]);stage=sys.argv[2]; smoke=run.parent==X/'lane5'
 cv2.setNumThreads(CFG['threads'])
 invroot=X/('standin' if smoke else 'lane1');keep=X/('standin' if smoke else 'lane2')/'keep_mask.png'
@@ -79,13 +83,12 @@ def execute():
     if stage=='4':
         idx=X/'lane3/candidates.json';out=run/'candidate-index.json';save(out,load(idx) if not smoke and idx.exists() else {'crops':[]});return [out]
     if stage=='5':
-        from lane5.assembly import select
+        if not smoke: raise ValueError('Use stages.py --round2 all for current live assembly')
         rows=[]
         for i in items:
             path=run/f"items/{i['id']}/decision.json"
             if not path.exists():
                 row={'id':i['id'],'reason':('stand-in: no authorized removals' if smoke else i.get('reason',i['decision']))}
-                if not smoke and i['decision']=='remove':row=select(run,i,invroot,keep)
                 save(path,row)
             rows.append(load(path))
         save(run/'assembly.json',rows);return [run/'assembly.json',*[Path(c['path']) for r in rows for c in r.get('layers',[])]]

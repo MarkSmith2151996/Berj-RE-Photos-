@@ -1,0 +1,8 @@
+{
+  "blob_fraction": {"soft_limit": 0.01, "weight": 0.01},
+  "color_offset": {"soft_limit": 14.5, "weight": 0.01},
+  "grain_log_ratio": {"soft_limit": 0.466695, "weight": 0.01},
+  "retained_contrast": {"soft_limit": 0.0005, "weight": 0.220395},
+  "edge_transfer": {"soft_limit": 0.071821, "weight": 0.251645},
+  "seam_jump_ratio": {"soft_limit": 5.986442, "weight": 0.01}
+}

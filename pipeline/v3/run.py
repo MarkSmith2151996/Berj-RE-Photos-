@@ -19,6 +19,7 @@ def main():
     p.add_argument('--resume',action='store_true');p.add_argument('--run-number',type=int,default=1)
     p.add_argument('--stop-after',choices='0 1 1b 2 3 4 5 6 7 8 9 10'.split(),default='10')
     a=p.parse_args()
+    if not a.standin: p.error('For current Fraser inputs use lane5/stages.py --round2 smoke or --round2 all')
     if a.original.resolve()!=ORIGINAL or a.run_number<1: p.error('Fraser source/run number mismatch')
     run=X/'lane5/standin-smoke' if a.standin else X/f'run-{a.run_number:02d}'
     run.mkdir(parents=True,exist_ok=True)

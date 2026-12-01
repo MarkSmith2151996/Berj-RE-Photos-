@@ -20,7 +20,7 @@ def label(frame, text, point, scale=.53, color=(255,255,255)):
 def sheets(frame, rows, out):
     folder = out/'review'
     folder.mkdir(exist_ok=True)
-    batches = np.array_split(np.array(rows,dtype=object),3)
+    batches = [rows]
     for index,batch in enumerate(batches,1):
         if not len(batch):
             continue
@@ -48,7 +48,8 @@ def vision(base,out):
         raise ValueError('Unexpected source frame')
     sys.path.insert(0,str(ROOT/'pipeline'))
     from codex_images import call
-    rows = readj(out/'detection-preview.json')
+    jobs=out/'jobs.json'
+    rows = [{**r,'bbox':r['box']} for r in readj(jobs)]
     existing = out/'review'/'vision-observations.json'
     if existing.exists():
         raise RuntimeError(f'Vision already invoked for {out}; replay existing observations')
@@ -60,14 +61,9 @@ def vision(base,out):
             'Inspect the attached private adjudication sheet at native scale. Do not call tools, upload, generate, '
             'or modify any files. Answer once with a JSON array only, one record per expected ID. '
             'The thin gold rectangle selects the target, not adjacent cars. The label is a fallible detector. '
-            'First identify whether it is a temporary object or fixed structure such as a hydrant, cart corral, '
-            'utility post or sign. Painted symbols, arrows and diagonal hatching take precedence: use protected '
-            'if the target sits on or partly over them; ordinary stall separators alone are not protected. '
-            'Use protected for fixed objects. Unclear identity or occlusion: unsure. For temporary objects, remove '
-            'real people, pickups, trucks, vans, red/yellow cars, foreground vehicles (IDs 62–74), vehicles '
-            'parked crooked or in the drive aisle. Keep tidy groups of neutral parked cars near stores; '
-            'judge each given crop, with downstream Python doing group consistency. Do not suggest changes '
-            'to any permanent structure. Exact keys: id (integer), decision (remove|keep|protected|unsure), '
+            'Is the target a temporary object (vehicle, person, cart, litter) or fixed structure? '
+            'Temporary: remove. Fixed: protected. Use unsure only for genuine identity doubt. '
+            'Exact keys: id (integer), decision (remove|protected|unsure), '
             'class (short visual class), reason (short visible evidence). Expected IDs: '+str(ids)+'. '
             'The sheet SHA256 is '+digest(sheet)+'.'
         )
@@ -80,12 +76,12 @@ def vision(base,out):
             raw = dest.read_text().strip()
             results = json.loads(re.sub(r'^```(?:json)?\s*|\s*```$','',raw))
             for r in results:
-                if (type(r['id']) is int and r['id'] in ids and r['decision'] in {'remove','keep','protected','unsure'}
+                if (type(r['id']) is int and r['id'] in ids and r['decision'] in {'remove','protected','unsure'}
                     and isinstance(r['reason'],str) and isinstance(r['class'],str)):
                     observations[r['id']] = {**r,'bbox':next(a['bbox'] for a in rows if a['id']==r['id'])}
         except (ValueError,TypeError,KeyError):
             continue
-    writej(existing,{'preview_sha256':digest(out/'detection-preview.json'),'rows':list(observations.values()),'receipts':receipts})
+    writej(existing,{'preview_sha256':digest(jobs),'rows':list(observations.values()),'receipts':receipts})
 
 
 if __name__ == '__main__':
