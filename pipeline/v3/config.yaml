@@ -1,0 +1,8 @@
+frame: [5280, 3956]
+exchange: '/mnt/c/Users/Big A/custodian-shared/ourlian-re-visuals/v3/fraser'
+budget: {base: 1, fill: 60, vision: 10}
+base_sigma: 17
+base_color_push: 0.35
+grade: {light: 3, medium: 6, strong: 9}
+review_crop: 512
+threads: 6
