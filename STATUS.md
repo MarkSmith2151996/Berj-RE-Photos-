@@ -35,6 +35,7 @@
 
 ## File Map
 
+- `pipeline/recipes/re009_cleanup.md`: private experiment launcher stages, revised local ghost limits, clean-plate registration/compositing, zero-approved-removal outcome and verified Mac delivery.
 - `pipeline/recipes/v1_base.md`: frozen V1 prompt, source rollout, finishing recipe and original-geometry alignment evidence.
 - `README.md`: project overview, architecture, roadmap, revenue model, and current known issues.
 - `STATUS.md`: living project state and file map.
@@ -55,6 +56,7 @@
 
 ## Last 10 Changes
 
+- `RE-009`: ran 22 private A patch attempts and six verbatim-prompt Codex clean plates covering all 41 remove items, with two vision reviews. Registered plates improve interior fill but clipped/protected body edges leave ghosts; no A/B removal approved. Automated review's sole B pass (#36) erased a cart-corral sign/posts/cables and was rejected on direct inspection. Revised local ghost gate passes real-asphalt positive and rejects seam negative controls. Lossless final equals V1, source hashes unchanged; comparison, 2048 preview and A folder delivered to Berj's Mac. Details/re-run commands: private RE-009/report.md.
 - `RE-008`: reused aligned old V1 and unchanged RE-007 detections/decisions for a zero-GPT patch/LaMa run (208.4s). All 41 removals retained: 9 protection/containment blocks, 8 numeric failures, 24 visibly bad fills. Final master equals V1; requested JPGs plus attempted-fill review delivered to Berj's Mac `~/Downloads/Ourlian_RE-008/`. Report and task-local re-run commands are in the private RE-008 shared folder. RE-007 closure refused due to another session's ownership.
 - `RE-005`: replaced Gaussian luminance-only finishing with original-guided Lab detail transfer and removed rectangle restoration/220 px feather; installed and ran Mask2Former ADE20K, created comparison sheets, and documented that semantic window/sign/lamp detections and targeted crop generations remain inadequate/unimplemented. Outputs are review-only in the RE-005 shared folder.
 - `RE-004`: added luminance-only finishing, answer-key/PSD zone restoration, default bounded warm-pixel dimming, Codex imagegen CLI orchestration, distortion and review packaging. Residual lights and a foreground tonal transition remain; see the task-folder report.
@@ -66,6 +68,7 @@
 
 ## Known Issues
 
+- RE-009 confirms the supplied permanent/paint/condition masks have incomplete and false-positive coverage around vehicles: body highlight/shadow fragments survive subtraction, while an unmasked cart-corral sign can disappear. SIFT registration succeeds (0.883–0.922 inliers), and calibrated keyed-zone compliance can still pass visibly invalid masked clean-plate candidates. The new ghost thresholds are local screening controls, not broadly validated detection.
 - RE-008 confirms RE-007 numeric ghost checks can pass obvious vehicle fragments and polygonal patch seams; local crop review rejected all 9 numerically passing groups. The final RE-008 JPGs therefore contain zero removals. Existing cleanup CLI has mandatory GPT fallbacks/QA and no offline flag; RE-008 bypasses only those blocks in a private task-local launcher, leaving repository cleanup code unchanged.
 - `maorcc/gimp-mcp` upstream docs still describe a plugin-started server from inside GIMP rather than a clearly documented unattended private headless worker flow.
 - The scaffold intentionally does not run GIMP or validate the MCP bridge yet because that is outside this task's scope.
