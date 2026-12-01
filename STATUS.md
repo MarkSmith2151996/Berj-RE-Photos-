@@ -34,12 +34,15 @@
 - RE-007's default `pipeline/run.py` delegates to `full_pipeline.py`: audited A/B generations, native ADE/YOLO/SAM2 stages, daylight finishing, Codex Rule #1 decisions, exemplar-first contained cleanup, calibrated checks, and private delivery/review packaging. Each heavy stage is a bounded subprocess. `--legacy` retains the earlier runner. RE-008 freezes future daylight work at old V1; its task-local offline execution reuses this cleanup code without invoking the generation stages.
 - Fraser v3 lane 1 builds the editable lot, candidate envelopes and grouped car-rule inventory from the frozen V1 frame. Lane 2 markings provide a keep-and-flag rule; downstream assembly uses the inventory with the independent keep mask and fill checks.
 - Fraser v3 lane 2 replays source-visible fixture and paint traces on frozen V1. The exchange is review-required and has no certified paint continuation strips.
+- Fraser round 3a combines frozen V1, round-2 masks and lane-2 traces into independent ground, skeleton and cleanup-decision previews.
 - `pipeline/requirements.txt` and `pipeline/README.md`: Python dependencies and helper usage.
 - `input/fraser/`: RE-001 source and Berj target-look reference inputs.
 
 ## File Map
 
 - `pipeline/v3/run.py`, `config.yaml`, and `lane5/`: Fraser staged run, input provenance, masked candidate selection, golden-hour variants, layered delivery, private review and verification.
+- `pipeline/v3/lane5/review_run02.py`: full-lot review JPEGs, ranked native contact sheet, numbered overlay, per-item containment ledger and capped first-impression reviews.
+- `pipeline/v3/round3_review.py`, `pipeline/v3/geometry/rectify.py`, `pipeline/v3/skeleton/fit.py`: CPU-only round 3a replay, local ground and shadow estimation, source-supported paint and occlusion hypotheses.
 
 - `pipeline/v3/lane0/`: regenerate stand-in masks and replay the known calibration controls.
 - `pipeline/v3/checks/`: pixel containment, asphalt residuals, fixed-zone fidelity, blind crop sheets and lock verification.
@@ -72,6 +75,10 @@
 
 ## Last 10 Changes
 
+- RE-019: delivered three Fraser review overlays to Berj's Mac and private `v3/fraser/round3/`. The 60-ID ledger proposes 8 removals, 2 conditional removals and 50 keeps. See private `RE-019/report.md` for fit residuals and the unresolved #65 hatch.
+
+- RE-018: Fraser run-02 applies the round-two baseline to the full removal cohort on frozen V1. The round-two `all` entry point writes to private `v3/fraser/run-02`; see private `RE-018/report.md` for the worst-first review and results.
+
 - RE-017: Fraser round-2 review inventory has 59 removals and one fixed corral. `pipeline/v3/lane1/round2.py`, `round2/` (under `pipeline/v3/`), `checks_v2/` and `lane5/round2.py` build instance outlines, protection/overlay, ranking and layered best-effort assembly on V1. The three-car smoke passed containment; no fill won blind review. See private RE-017/report.md before running the full lot.
 
 - `RE-012`: published review-only Fraser keep and paint maps, including unobstructed #36 corral traces. Verified zero overlap with lane 1 vehicle envelopes outside reviewed pole cores; paint continuation is disabled. See private RE-012/report.md.
@@ -85,10 +92,9 @@
 - `RE-015`: generated 57,627 window, 12,723 glass and 14,865 lamp mask pixels from RE-007 warm SAM seeds, Codex glass boxes and SAM2.1; used lane2 keep after it appeared; ran five verbatim GPT crop generations plus masked A/C, blind region selection and locked lane0 identity/scorecard checks. V1 and fresh-base lane5-call smokes passed containment. Output/crops/QA in the private RE-015 report; faint lamp color remains.
 - `RE-009`: ran 22 private A patch attempts and six verbatim-prompt Codex clean plates covering all 41 remove items, with two vision reviews. Registered plates improve interior fill but clipped/protected body edges leave ghosts; no A/B removal approved. Automated review's sole B pass (#36) erased a cart-corral sign/posts/cables and was rejected on direct inspection. Revised local ghost gate passes real-asphalt positive and rejects seam negative controls. Lossless final equals V1, source hashes unchanged; comparison, 2048 preview and A folder delivered to Berj's Mac. Details/re-run commands: private RE-009/report.md.
 - `RE-008`: reused aligned old V1 and unchanged RE-007 detections/decisions for a zero-GPT patch/LaMa run (208.4s). All 41 removals retained: 9 protection/containment blocks, 8 numeric failures, 24 visibly bad fills. Final master equals V1; requested JPGs plus attempted-fill review delivered to Berj's Mac `~/Downloads/Ourlian_RE-008/`. Report and task-local re-run commands are in the private RE-008 shared folder. RE-007 closure refused due to another session's ownership.
-- `RE-005`: replaced Gaussian luminance-only finishing with original-guided Lab detail transfer and removed rectangle restoration/220 px feather; installed and ran Mask2Former ADE20K, created comparison sheets, and documented that semantic window/sign/lamp detections and targeted crop generations remain inadequate/unimplemented. Outputs are review-only in the RE-005 shared folder.
-
 ## Earlier Changes
 
+- `RE-005`: replaced Gaussian luminance-only finishing with original-guided Lab detail transfer and removed rectangle restoration/220 px feather; installed and ran Mask2Former ADE20K, created comparison sheets, and documented that semantic window/sign/lamp detections and targeted crop generations remain inadequate/unimplemented. Outputs are review-only in the RE-005 shared folder.
 - `RE-004`: added luminance-only finishing, answer-key/PSD zone restoration, default bounded warm-pixel dimming, Codex imagegen CLI orchestration, distortion and review packaging. Residual lights and a foreground tonal transition remain; see the task-folder report.
 - `RE-001`: added the image comparison helpers and ran Fraser Plaza A/B/C1/C2/C3 and Stage 2 experiments. Results, raw outputs, generation receipts, blind sheet and report are in the RE-001 task folder. Paired-tile checker was blocked by the configured GPT proxy timing out; generated variants show fidelity artifacts and are not production-approved.
 - `RE-002`: added Lab detail-transfer finishing, coarse sky blend, reference grade, reusable finishing CLI, and Fraser V1/V2 comparison/QA package. Vehicle removal and autonomous generation remain blocked; full report and review assets are in the RE-002 shared task folder.
@@ -97,6 +103,7 @@
 
 ## Known Issues
 
+- RE-019's ground plane and two-reference sun fit are provisional; dashed line hypotheses are for review only. Worn, fully hidden or ambiguous paint (including #65 hatch continuity) remains unresolved.
 - RE-012 coverage is partial: untraced fixture and paint pixels are not clearance for edits. Keep #36 under explicit native review; do not reconstruct paint from tentative row spacing.
 - RE-013's full crops are diagnostic fill sources; no tested candidate cleared the residual screen. Lane 5 must use the current lane-1 authorization and keep mask rather than the legacy diagnostic cohort.
 - Fraser v3 stand-ins are approximate; the residual screen does not authorize edits on permanent geometry. Require native review, especially at the cart corral.
