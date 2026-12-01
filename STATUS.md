@@ -18,6 +18,8 @@
 ## Architecture
 
 - Phase 1 is a single-image atomic worker architecture.
+- Fraser v3 lane 3 supplies registered Codex clean plates and masked diagnostics to lane 5 through the private exchange index.
+- Fraser v3 lanes exchange native-resolution inputs in the private `v3/fraser` folder. Lane 0 supplies fallback masks and independent SHA-256-pinned checks.
 - `pipeline/` contains photo experiment helpers for contextual tile preparation/blending, SIFT plus bounded optical-flow registration, OCR-region sign-text restoration, seam/local-crop compositing, blind-review layout, and generation-log extraction.
 - `agents/editor-worker.md` defines the editing worker prompt for one-image jobs.
 - `agents/qa-reviewer.md` reserves the post-edit review role for Phase 2.
@@ -30,11 +32,21 @@
 - `pipeline/finish_v2.py`, `pipeline/run.py`, and `pipeline/package_re002.py`: deterministic Lab detail transfer/sky blend/grade, reusable command wrapper, and Fraser RE-002 review packaging.
 - `pipeline/protection.py`: answer-key rectangle mask export and protected/no-touch distortion measurement; not a semantic detector.
 - RE-007's default `pipeline/run.py` delegates to `full_pipeline.py`: audited A/B generations, native ADE/YOLO/SAM2 stages, daylight finishing, Codex Rule #1 decisions, exemplar-first contained cleanup, calibrated checks, and private delivery/review packaging. Each heavy stage is a bounded subprocess. `--legacy` retains the earlier runner. RE-008 freezes future daylight work at old V1; its task-local offline execution reuses this cleanup code without invoking the generation stages.
+- Fraser v3 lane 1 builds the editable lot, candidate envelopes and grouped car-rule inventory from the frozen V1 frame. Lane 2 markings provide a keep-and-flag rule; downstream assembly uses the inventory with the independent keep mask and fill checks.
+- Fraser v3 lane 2 replays source-visible fixture and paint traces on frozen V1. The exchange is review-required and has no certified paint continuation strips.
 - `pipeline/requirements.txt` and `pipeline/README.md`: Python dependencies and helper usage.
 - `input/fraser/`: RE-001 source and Berj target-look reference inputs.
 
 ## File Map
 
+- `pipeline/v3/run.py`, `config.yaml`, and `lane5/`: Fraser staged run, input provenance, masked candidate selection, golden-hour variants, layered delivery, private review and verification.
+
+- `pipeline/v3/lane0/`: regenerate stand-in masks and replay the known calibration controls.
+- `pipeline/v3/checks/`: pixel containment, asphalt residuals, fixed-zone fidelity, blind crop sheets and lock verification.
+
+- `pipeline/v3/lane4/local_fill.py`: CPU LaMa and same-depth asphalt quilting with robust ring matching, real grain, and inward-only compositing.
+- `pipeline/v3/lane4/markings_repair.py`: rectified paint reconstruction from verified strips; emits pixel-level provenance and review flags.
+- `pipeline/v3/lane4/experiment.py`, `score.py`, `repair_review.py`, `report.py`: private Fraser benchmark, lane-0 checks, native comparison sheets and task report.
 - `pipeline/recipes/re009_cleanup.md`: private experiment launcher stages, revised local ghost limits, clean-plate registration/compositing, zero-approved-removal outcome and verified Mac delivery.
 - `pipeline/recipes/v1_base.md`: frozen V1 prompt, source rollout, finishing recipe and original-geometry alignment evidence.
 - `README.md`: project overview, architecture, roadmap, revenue model, and current known issues.
@@ -53,23 +65,43 @@
 - `pipeline/contained_cleanup.py`, `pipeline/cleanup_stage.py`: condition/protection subtraction, shadow support, numbered group masks, contained layers and cached `--keep` recomposition.
 - `pipeline/asphalt_patch.py`, `pipeline/cleanup_clone.py`: same-depth real asphalt exemplars, NORMAL_CLONE, observed stripe continuation, ghost metrics and gated fallbacks.
 - `pipeline/delivery_re007.py`, `pipeline/report_re007.py`, `pipeline/verify_delivery.py`, `pipeline/test_containment.py`: private PSD/JPEG/review/report packaging, independent output verification and containment/shadow/clone behavior tests.
+- `pipeline/v3/lane1/find.py`, `models.py`, `review.py`, `verify.py`: native-frame VisDrone/COCO proposals, SAM 2.1 crop masks, saved contact-sheet judgments, exchange publication and binary-mask/decision validation. Invocation is in `pipeline/v3/lane1/README.md`.
+- `pipeline/v3/lane6/`: prepares warm-pane and vision-box/SAM2.1 masks, runs masked RE-005 A / GPT B / lamp C edits, scores and selects regions, exports review crops, and exposes `windows.py::fix_windows` for the v3 Fraser lane6 exchange.
+- `pipeline/v3/lane3/`: reusable audited GPT generator, crop planner, keep-clipped scoring and native-scale blind review. See its README for the lane 5 API.
+- `pipeline/v3/lane2/scene.py`, `evidence.py`, `solids.py`, `vehicle_overlap.py`, `verify.py`: fixture/paint exchange renderer, candidate passes, SAM 2.1 proposals, vehicle-envelope exclusion, and source/format/corral verification.
 
 ## Last 10 Changes
 
+- `RE-012`: published review-only Fraser keep and paint maps, including unobstructed #36 corral traces. Verified zero overlap with lane 1 vehicle envelopes outside reviewed pole cores; paint continuation is disabled. See private RE-012/report.md.
+- `RE-013`: published 79 registered clean plates and 435 contained scores spanning all 41 legacy targets. Marked-area prompts led blind review; no legacy candidate passed both numeric and visual checks. The lane-1 removal subset has a separate rescore. Details: private RE-013/report.md.
+- `RE-011`: Fraser v3 lot polygon, numbered detector inventory, generous body/shadow envelopes and Berj car-rule decisions; evidence and measured results in private RE-011/report.md.
+- RE-016: completed Fraser run-01 with a fresh blind-selected daylight base and medium weather grade. Zero approved removals or window edits. Locked containment/scorecard and layered PSD audit passed. Mac transfer timed out; package remains in the private exchange.
+
+- `RE-010`: published the exchange contract and 41 stand-in masks. The eight-file check lock verifies; the residual screen rejected 75 historical bad fills and the +40 seam. V1 scores 427.113 sharpness / 0.888971 edge correlation.
+
+- `RE-014`: implemented Fraser v3 local fills and conservative markings repair, with native-size private review under `v3/fraser/lane4` and scores in `RE-014/report.md`.
+- `RE-015`: generated 57,627 window, 12,723 glass and 14,865 lamp mask pixels from RE-007 warm SAM seeds, Codex glass boxes and SAM2.1; used lane2 keep after it appeared; ran five verbatim GPT crop generations plus masked A/C, blind region selection and locked lane0 identity/scorecard checks. V1 and fresh-base lane5-call smokes passed containment. Output/crops/QA in the private RE-015 report; faint lamp color remains.
 - `RE-009`: ran 22 private A patch attempts and six verbatim-prompt Codex clean plates covering all 41 remove items, with two vision reviews. Registered plates improve interior fill but clipped/protected body edges leave ghosts; no A/B removal approved. Automated review's sole B pass (#36) erased a cart-corral sign/posts/cables and was rejected on direct inspection. Revised local ghost gate passes real-asphalt positive and rejects seam negative controls. Lossless final equals V1, source hashes unchanged; comparison, 2048 preview and A folder delivered to Berj's Mac. Details/re-run commands: private RE-009/report.md.
 - `RE-008`: reused aligned old V1 and unchanged RE-007 detections/decisions for a zero-GPT patch/LaMa run (208.4s). All 41 removals retained: 9 protection/containment blocks, 8 numeric failures, 24 visibly bad fills. Final master equals V1; requested JPGs plus attempted-fill review delivered to Berj's Mac `~/Downloads/Ourlian_RE-008/`. Report and task-local re-run commands are in the private RE-008 shared folder. RE-007 closure refused due to another session's ownership.
 - `RE-005`: replaced Gaussian luminance-only finishing with original-guided Lab detail transfer and removed rectangle restoration/220 px feather; installed and ran Mask2Former ADE20K, created comparison sheets, and documented that semantic window/sign/lamp detections and targeted crop generations remain inadequate/unimplemented. Outputs are review-only in the RE-005 shared folder.
+
+## Earlier Changes
+
 - `RE-004`: added luminance-only finishing, answer-key/PSD zone restoration, default bounded warm-pixel dimming, Codex imagegen CLI orchestration, distortion and review packaging. Residual lights and a foreground tonal transition remain; see the task-folder report.
 - `RE-001`: added the image comparison helpers and ran Fraser Plaza A/B/C1/C2/C3 and Stage 2 experiments. Results, raw outputs, generation receipts, blind sheet and report are in the RE-001 task folder. Paired-tile checker was blocked by the configured GPT proxy timing out; generated variants show fidelity artifacts and are not production-approved.
 - `RE-002`: added Lab detail-transfer finishing, coarse sky blend, reference grade, reusable finishing CLI, and Fraser V1/V2 comparison/QA package. Vehicle removal and autonomous generation remain blocked; full report and review assets are in the RE-002 shared task folder.
 - `CT-059`: tested GPT-5.4 proxy image-output capability; chat completions returned only text with a sandbox image reference, while `/images/edits` and `/images/generations` returned 404.
 - `CT-039`: scaffolded the repository with README, STATUS, agent prompts, edit schema, setup guide, `.gitignore`, and bootstrap script for GIMP MCP worker setup.
-- `CT-040`: installed GIMP 2.10 plus xvfb on WSL, tested both MCP candidates, and documented that the atomic MCP workflow is blocked because both bridges require the GIMP 3 API.
 
 ## Known Issues
 
+- RE-012 coverage is partial: untraced fixture and paint pixels are not clearance for edits. Keep #36 under explicit native review; do not reconstruct paint from tentative row spacing.
+- RE-013's full crops are diagnostic fill sources; no tested candidate cleared the residual screen. Lane 5 must use the current lane-1 authorization and keep mask rather than the legacy diagnostic cohort.
+- Fraser v3 stand-ins are approximate; the residual screen does not authorize edits on permanent geometry. Require native review, especially at the cart corral.
+
 - RE-009 confirms the supplied permanent/paint/condition masks have incomplete and false-positive coverage around vehicles: body highlight/shadow fragments survive subtraction, while an unmasked cart-corral sign can disappear. SIFT registration succeeds (0.883–0.922 inliers), and calibrated keyed-zone compliance can still pass visibly invalid masked clean-plate candidates. The new ghost thresholds are local screening controls, not broadly validated detection.
 - RE-008 confirms RE-007 numeric ghost checks can pass obvious vehicle fragments and polygonal patch seams; local crop review rejected all 9 numerically passing groups. The final RE-008 JPGs therefore contain zero removals. Existing cleanup CLI has mandatory GPT fallbacks/QA and no offline flag; RE-008 bypasses only those blocks in a private task-local launcher, leaving repository cleanup code unchanged.
+- RE-015 initially observed broad false-positive overlap in lane0 stand-in; lane2's published keep map arrived mid-run and is now used for final masks. Final lane0 checks show zero changes outside masks and zero changed lane2 keep pixels; final visual QA still marks fine pane/frame details for review and observes a faint remaining field-lamp cast.
 - `maorcc/gimp-mcp` upstream docs still describe a plugin-started server from inside GIMP rather than a clearly documented unattended private headless worker flow.
 - The scaffold intentionally does not run GIMP or validate the MCP bridge yet because that is outside this task's scope.
 - WSL currently exposes `gimp 2.10.36`, not GIMP 3.x, and both tested MCP bridges require `Gimp 3.0` bindings.
