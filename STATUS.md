@@ -48,6 +48,7 @@
 - `pipeline/v3/skeleton_v2/`: source/V1 registration and adaptive paint pickup, Fraser review windows, projective row consensus, bounded zone interpolation, and review telemetry export.
 - `pipeline/v3/lotmodel/`: skyline/stall camera fit, native-source rectification, layout proposals from one Codex vision call, periodic paint fit, mask/overlay export, and an independent checker. Launch with `pipeline/v3/run.py --stage lotmodel` or `pipeline.v3.tools.operations run_stage --stages lotmodel`.
 - `pipeline/v3/cleanslate/fraser.py`: standalone RE-022 experiment for approximate Esri comparison, source-first restriping, CPU LaMa fills and native review rollback. Not integrated into the staged runner.
+- `pipeline/v3/cleanslate/fraser_v2.py`: standalone RE-023 native donor/GPT comparison, frozen asphalt gates, modeled restripe, fixture traces and blind hand-edit benchmark.
 
 - `pipeline/v3/lane0/`: regenerate stand-in masks and replay the known calibration controls.
 - `pipeline/v3/checks/`: pixel containment, asphalt residuals, fixed-zone fidelity, blind crop sheets and lock verification.
@@ -80,6 +81,7 @@
 
 ## Last 10 Changes
 
+- RE-023: delivered a 29-ID aggressive, no-LaMa cleanup draft and blinded hand-edit comparison. All 13 clusters used best-effort candidates; none passed every gate. See private `RE-023/report.md`.
 - RE-022: delivered Fraser satellite overlay and two-pass clean-slate review in the private `RE-022/` exchange. Center/truck removals failed native review and were restored in the selected composite. The attempted restripe remains available for comparison.
 
 - RE-021: added `lotmodel`, stage-7 mask containment, and a native endpoint comparison CLI. The reference fit pass improved manual geometric matches from 5 to 13 of 104; a fixed-layout automatic replay improved from 0 to 2. Visual acceptance remains open; see private `RE-021/report.md`.
@@ -114,6 +116,7 @@
 
 ## Known Issues
 
+- RE-023 is review-only: hard seam/rim gates failed, native center/truck crops still show fixture and paint residues, and the inherited Esri fit does not resolve every line.
 - RE-021 is not a complete Fraser paint survey. The hands-off layout still misses several half-rows and some protect paint. Stage 7 was verified on synthetic paint containment, not a production accepted-removal cohort. The round-2 baseline runner remains separate.
 - RE-020 is review-only: the ground calibration uses an assumed 9 ft source anchor, and full-lot typing, hidden extents and ADA measurements are still incomplete.
 - RE-019's ground plane and two-reference sun fit are provisional; dashed line hypotheses are for review only. Worn, fully hidden or ambiguous paint (including #65 hatch continuity) remains unresolved.
