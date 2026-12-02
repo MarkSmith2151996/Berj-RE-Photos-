@@ -49,6 +49,8 @@
 - `pipeline/v3/lotmodel/`: skyline/stall camera fit, native-source rectification, layout proposals from one Codex vision call, periodic paint fit, mask/overlay export, and an independent checker. Launch with `pipeline/v3/run.py --stage lotmodel` or `pipeline.v3.tools.operations run_stage --stages lotmodel`.
 - `pipeline/v3/cleanslate/fraser.py`: standalone RE-022 experiment for approximate Esri comparison, source-first restriping, CPU LaMa fills and native review rollback. Not integrated into the staged runner.
 - `pipeline/v3/cleanslate/fraser_v2.py`: standalone RE-023 native donor/GPT comparison, frozen asphalt gates, modeled restripe, fixture traces and blind hand-edit benchmark.
+- `pipeline/v3/cleanslate/fraser_v3.py`: RE-024 aerial registration audit, bounded native paint replay, dry foreground donor repair, exact inventory keep layer, and final-frame RE-023 gate rescore.
+- `pipeline/v3/correct/`: standalone native Fraser correction CLI, frozen local checks, rollback ledger, blind retouch-tile review, and PNG/PSD delivery.
 
 - `pipeline/v3/lane0/`: regenerate stand-in masks and replay the known calibration controls.
 - `pipeline/v3/checks/`: pixel containment, asphalt residuals, fixed-zone fidelity, blind crop sheets and lock verification.
@@ -81,6 +83,8 @@
 
 ## Last 10 Changes
 
+- RE-025: published Fraser correction round 1 in private `RE-025/`. Exact graded-V1 containment and kept-pixel checks passed; unresolved local defects remain boxed for Berj.
+- RE-024: published Fraser review composite and audit in private `RE-024/`. Repainted center rows, dry-filled Savvy foreground, restored known keep pixels; aerial validation and native seam gates did not pass.
 - RE-023: delivered a 29-ID aggressive, no-LaMa cleanup draft and blinded hand-edit comparison. All 13 clusters used best-effort candidates; none passed every gate. See private `RE-023/report.md`.
 - RE-022: delivered Fraser satellite overlay and two-pass clean-slate review in the private `RE-022/` exchange. Center/truck removals failed native review and were restored in the selected composite. The attempted restripe remains available for comparison.
 
@@ -95,6 +99,9 @@
 - RE-017: Fraser round-2 review inventory has 59 removals and one fixed corral. `pipeline/v3/lane1/round2.py`, `round2/` (under `pipeline/v3/`), `checks_v2/` and `lane5/round2.py` build instance outlines, protection/overlay, ranking and layered best-effort assembly on V1. The three-car smoke passed containment; no fill won blind review. See private RE-017/report.md before running the full lot.
 
 - `RE-012`: published review-only Fraser keep and paint maps, including unobstructed #36 corral traces. Verified zero overlap with lane 1 vehicle envelopes outside reviewed pole cores; paint continuation is disabled. See private RE-012/report.md.
+
+## Earlier Changes
+
 - `RE-013`: published 79 registered clean plates and 435 contained scores spanning all 41 legacy targets. Marked-area prompts led blind review; no legacy candidate passed both numeric and visual checks. The lane-1 removal subset has a separate rescore. Details: private RE-013/report.md.
 - `RE-011`: Fraser v3 lot polygon, numbered detector inventory, generous body/shadow envelopes and Berj car-rule decisions; evidence and measured results in private RE-011/report.md.
 - RE-016: completed Fraser run-01 with a fresh blind-selected daylight base and medium weather grade. Zero approved removals or window edits. Locked containment/scorecard and layered PSD audit passed. Mac transfer timed out; package remains in the private exchange.
@@ -105,8 +112,6 @@
 - `RE-015`: generated 57,627 window, 12,723 glass and 14,865 lamp mask pixels from RE-007 warm SAM seeds, Codex glass boxes and SAM2.1; used lane2 keep after it appeared; ran five verbatim GPT crop generations plus masked A/C, blind region selection and locked lane0 identity/scorecard checks. V1 and fresh-base lane5-call smokes passed containment. Output/crops/QA in the private RE-015 report; faint lamp color remains.
 - `RE-009`: ran 22 private A patch attempts and six verbatim-prompt Codex clean plates covering all 41 remove items, with two vision reviews. Registered plates improve interior fill but clipped/protected body edges leave ghosts; no A/B removal approved. Automated review's sole B pass (#36) erased a cart-corral sign/posts/cables and was rejected on direct inspection. Revised local ghost gate passes real-asphalt positive and rejects seam negative controls. Lossless final equals V1, source hashes unchanged; comparison, 2048 preview and A folder delivered to Berj's Mac. Details/re-run commands: private RE-009/report.md.
 - `RE-008`: reused aligned old V1 and unchanged RE-007 detections/decisions for a zero-GPT patch/LaMa run (208.4s). All 41 removals retained: 9 protection/containment blocks, 8 numeric failures, 24 visibly bad fills. Final master equals V1; requested JPGs plus attempted-fill review delivered to Berj's Mac `~/Downloads/Ourlian_RE-008/`. Report and task-local re-run commands are in the private RE-008 shared folder. RE-007 closure refused due to another session's ownership.
-## Earlier Changes
-
 - `RE-005`: replaced Gaussian luminance-only finishing with original-guided Lab detail transfer and removed rectangle restoration/220 px feather; installed and ran Mask2Former ADE20K, created comparison sheets, and documented that semantic window/sign/lamp detections and targeted crop generations remain inadequate/unimplemented. Outputs are review-only in the RE-005 shared folder.
 - `RE-004`: added luminance-only finishing, answer-key/PSD zone restoration, default bounded warm-pixel dimming, Codex imagegen CLI orchestration, distortion and review packaging. Residual lights and a foreground tonal transition remain; see the task-folder report.
 - `RE-001`: added the image comparison helpers and ran Fraser Plaza A/B/C1/C2/C3 and Stage 2 experiments. Results, raw outputs, generation receipts, blind sheet and report are in the RE-001 task folder. Paired-tile checker was blocked by the configured GPT proxy timing out; generated variants show fidelity artifacts and are not production-approved.
@@ -116,6 +121,8 @@
 
 ## Known Issues
 
+- RE-025 is review-only: hidden paint/hatch geometry, several local fill gates, and the two #70 alternatives were not released.
+- RE-024 is review-only: Esri registration was not validated at the requested sub-foot threshold, nine slots remain unresolved, and seams remain.
 - RE-023 is review-only: hard seam/rim gates failed, native center/truck crops still show fixture and paint residues, and the inherited Esri fit does not resolve every line.
 - RE-021 is not a complete Fraser paint survey. The hands-off layout still misses several half-rows and some protect paint. Stage 7 was verified on synthetic paint containment, not a production accepted-removal cohort. The round-2 baseline runner remains separate.
 - RE-020 is review-only: the ground calibration uses an assumed 9 ft source anchor, and full-lot typing, hidden extents and ADA measurements are still incomplete.
