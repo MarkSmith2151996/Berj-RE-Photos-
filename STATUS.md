@@ -35,6 +35,8 @@
 - Fraser v3 lane 1 builds the editable lot, candidate envelopes and grouped car-rule inventory from the frozen V1 frame. Lane 2 markings provide a keep-and-flag rule; downstream assembly uses the inventory with the independent keep mask and fill checks.
 - Fraser v3 lane 2 replays source-visible fixture and paint traces on frozen V1. The exchange is review-required and has no certified paint continuation strips.
 - Fraser round 3a combines frozen V1, round-2 masks and lane-2 traces into independent ground, skeleton and cleanup-decision previews.
+- Fraser skeleton v2 compares original dusk paint with registered V1, classifies supported paint by role and fits review-only row/zone geometry in the source frame.
+- v3 `lotmodel` fits repeated stalls on a metric ground-plane warp of the source and projects hidden-only repair and protection masks back into the original frame. Stage 7 consumes the source- and removal-bound model after assembly.
 - `pipeline/requirements.txt` and `pipeline/README.md`: Python dependencies and helper usage.
 - `input/fraser/`: RE-001 source and Berj target-look reference inputs.
 
@@ -43,6 +45,9 @@
 - `pipeline/v3/run.py`, `config.yaml`, and `lane5/`: Fraser staged run, input provenance, masked candidate selection, golden-hour variants, layered delivery, private review and verification.
 - `pipeline/v3/lane5/review_run02.py`: full-lot review JPEGs, ranked native contact sheet, numbered overlay, per-item containment ledger and capped first-impression reviews.
 - `pipeline/v3/round3_review.py`, `pipeline/v3/geometry/rectify.py`, `pipeline/v3/skeleton/fit.py`: CPU-only round 3a replay, local ground and shadow estimation, source-supported paint and occlusion hypotheses.
+- `pipeline/v3/skeleton_v2/`: source/V1 registration and adaptive paint pickup, Fraser review windows, projective row consensus, bounded zone interpolation, and review telemetry export.
+- `pipeline/v3/lotmodel/`: skyline/stall camera fit, native-source rectification, layout proposals from one Codex vision call, periodic paint fit, mask/overlay export, and an independent checker. Launch with `pipeline/v3/run.py --stage lotmodel` or `pipeline.v3.tools.operations run_stage --stages lotmodel`.
+- `pipeline/v3/cleanslate/fraser.py`: standalone RE-022 experiment for approximate Esri comparison, source-first restriping, CPU LaMa fills and native review rollback. Not integrated into the staged runner.
 
 - `pipeline/v3/lane0/`: regenerate stand-in masks and replay the known calibration controls.
 - `pipeline/v3/checks/`: pixel containment, asphalt residuals, fixed-zone fidelity, blind crop sheets and lock verification.
@@ -75,6 +80,12 @@
 
 ## Last 10 Changes
 
+- RE-022: delivered Fraser satellite overlay and two-pass clean-slate review in the private `RE-022/` exchange. Center/truck removals failed native review and were restored in the selected composite. The attempted restripe remains available for comparison.
+
+- RE-021: added `lotmodel`, stage-7 mask containment, and a native endpoint comparison CLI. The reference fit pass improved manual geometric matches from 5 to 13 of 104; a fixed-layout automatic replay improved from 0 to 2. Visual acceptance remains open; see private `RE-021/report.md`.
+
+- RE-020: delivered typed source paint, fitted row/zone review, V1 drift and native crops under private `v3/fraser/round3/skeleton_v2/`. See `RE-020/report.md` for coverage, calibration and truck-hatch blockers.
+
 - RE-019: delivered three Fraser review overlays to Berj's Mac and private `v3/fraser/round3/`. The 60-ID ledger proposes 8 removals, 2 conditional removals and 50 keeps. See private `RE-019/report.md` for fit residuals and the unresolved #65 hatch.
 
 - RE-018: Fraser run-02 applies the round-two baseline to the full removal cohort on frozen V1. The round-two `all` entry point writes to private `v3/fraser/run-02`; see private `RE-018/report.md` for the worst-first review and results.
@@ -103,6 +114,8 @@
 
 ## Known Issues
 
+- RE-021 is not a complete Fraser paint survey. The hands-off layout still misses several half-rows and some protect paint. Stage 7 was verified on synthetic paint containment, not a production accepted-removal cohort. The round-2 baseline runner remains separate.
+- RE-020 is review-only: the ground calibration uses an assumed 9 ft source anchor, and full-lot typing, hidden extents and ADA measurements are still incomplete.
 - RE-019's ground plane and two-reference sun fit are provisional; dashed line hypotheses are for review only. Worn, fully hidden or ambiguous paint (including #65 hatch continuity) remains unresolved.
 - RE-012 coverage is partial: untraced fixture and paint pixels are not clearance for edits. Keep #36 under explicit native review; do not reconstruct paint from tentative row spacing.
 - RE-013's full crops are diagnostic fill sources; no tested candidate cleared the residual screen. Lane 5 must use the current lane-1 authorization and keep mask rather than the legacy diagnostic cohort.
