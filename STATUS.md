@@ -51,6 +51,7 @@
 - `pipeline/v3/cleanslate/fraser_v2.py`: standalone RE-023 native donor/GPT comparison, frozen asphalt gates, modeled restripe, fixture traces and blind hand-edit benchmark.
 - `pipeline/v3/cleanslate/fraser_v3.py`: RE-024 aerial registration audit, bounded native paint replay, dry foreground donor repair, exact inventory keep layer, and final-frame RE-023 gate rescore.
 - `pipeline/v3/correct/`: standalone native Fraser correction CLI, frozen local checks, rollback ledger, blind retouch-tile review, and PNG/PSD delivery.
+- `pipeline/v3/yardstick/` and `pipeline/v3/remover/`: standalone offline Fraser fake-hole scoring, visible-stub row fit, center-row compositing and comparison packaging.
 
 - `pipeline/v3/lane0/`: regenerate stand-in masks and replay the known calibration controls.
 - `pipeline/v3/checks/`: pixel containment, asphalt residuals, fixed-zone fidelity, blind crop sheets and lock verification.
@@ -83,6 +84,7 @@
 
 ## Last 10 Changes
 
+- RE-026: reproduced the fake-hole audit ranking and passed both paint targets at both site 1 sizes. Center-row review has two flagged mandatory removals and eleven vehicles kept.
 - RE-025: published Fraser correction round 1 in private `RE-025/`. Exact graded-V1 containment and kept-pixel checks passed; unresolved local defects remain boxed for Berj.
 - RE-024: published Fraser review composite and audit in private `RE-024/`. Repainted center rows, dry-filled Savvy foreground, restored known keep pixels; aerial validation and native seam gates did not pass.
 - RE-023: delivered a 29-ID aggressive, no-LaMa cleanup draft and blinded hand-edit comparison. All 13 clusters used best-effort candidates; none passed every gate. See private `RE-023/report.md`.
@@ -98,10 +100,9 @@
 
 - RE-017: Fraser round-2 review inventory has 59 removals and one fixed corral. `pipeline/v3/lane1/round2.py`, `round2/` (under `pipeline/v3/`), `checks_v2/` and `lane5/round2.py` build instance outlines, protection/overlay, ranking and layered best-effort assembly on V1. The three-car smoke passed containment; no fill won blind review. See private RE-017/report.md before running the full lot.
 
-- `RE-012`: published review-only Fraser keep and paint maps, including unobstructed #36 corral traces. Verified zero overlap with lane 1 vehicle envelopes outside reviewed pole cores; paint continuation is disabled. See private RE-012/report.md.
-
 ## Earlier Changes
 
+- `RE-012`: published review-only Fraser keep and paint maps, including unobstructed #36 corral traces. Verified zero overlap with lane 1 vehicle envelopes outside reviewed pole cores; paint continuation is disabled. See private RE-012/report.md.
 - `RE-013`: published 79 registered clean plates and 435 contained scores spanning all 41 legacy targets. Marked-area prompts led blind review; no legacy candidate passed both numeric and visual checks. The lane-1 removal subset has a separate rescore. Details: private RE-013/report.md.
 - `RE-011`: Fraser v3 lot polygon, numbered detector inventory, generous body/shadow envelopes and Berj car-rule decisions; evidence and measured results in private RE-011/report.md.
 - RE-016: completed Fraser run-01 with a fresh blind-selected daylight base and medium weather grade. Zero approved removals or window edits. Locked containment/scorecard and layered PSD audit passed. Mac transfer timed out; package remains in the private exchange.
@@ -121,6 +122,7 @@
 
 ## Known Issues
 
+- RE-026 is review-only: no fake-hole candidate passed every gate. The truck edit still shows its outline, shadow mismatch, and incomplete wire and hatch transfer. See private `RE-026/report.md`.
 - RE-025 is review-only: hidden paint/hatch geometry, several local fill gates, and the two #70 alternatives were not released.
 - RE-024 is review-only: Esri registration was not validated at the requested sub-foot threshold, nine slots remain unresolved, and seams remain.
 - RE-023 is review-only: hard seam/rim gates failed, native center/truck crops still show fixture and paint residues, and the inherited Esri fit does not resolve every line.
