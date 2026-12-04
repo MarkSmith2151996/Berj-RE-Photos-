@@ -51,6 +51,10 @@
 - `pipeline/v3/cleanslate/fraser_v2.py`: standalone RE-023 native donor/GPT comparison, frozen asphalt gates, modeled restripe, fixture traces and blind hand-edit benchmark.
 - `pipeline/v3/cleanslate/fraser_v3.py`: RE-024 aerial registration audit, bounded native paint replay, dry foreground donor repair, exact inventory keep layer, and final-frame RE-023 gate rescore.
 - `pipeline/v3/cleanslate/whole_lot.py` and `whole_lot_review.py`: RE-028 whole-image clean plates, audited Codex calls, fixed-structure registration, QA, and private review sheets.
+- `pipeline/v3/cleanslate/layered.py`: RE-029 A2/V1 listing and refresh layers, shared masks, yardstick/YOLO checks and private sheets.
+- `pipeline/v3/cleanslate/layered_followup.py`: RE-029 per-target QA and reversible review deltas for the center shaft, Savvy and truck hatch.
+- `pipeline/v3/cleanslate/slab_round2.py` and `slab_review.py`: RE-030 two native slab fields, source-condition RGBA stacks, same-photo fixture donor patches, grouped PSD export and comparable cutout checks.
+- `pipeline/v3/cleanslate/concrete.py`, `concrete_review.py`, `TOOLS.md`: RE-031 concrete-only crop, fixed-landmark alignment, feathered tile merge, typed source-condition layers and grouped Fraser review export.
 - `pipeline/v3/correct/`: standalone native Fraser correction CLI, frozen local checks, rollback ledger, blind retouch-tile review, and PNG/PSD delivery.
 - `pipeline/v3/yardstick/` and `pipeline/v3/remover/`: standalone offline Fraser fake-hole scoring, visible-stub row fit, center-row compositing and comparison packaging.
 - `pipeline/v3/bakeoff/`: standalone Fraser method replay, frozen judging, and private comparison packaging. See its README for prerequisites and phase commands.
@@ -86,6 +90,9 @@
 
 ## Last 10 Changes
 
+- RE-031: built A, L1 and L2 from frozen V1 with source condition restored in separate layers. Zero changes outside the lot and in all five sign crops; visual release remains held. See private `RE-031/report.md`.
+- RE-030: four native Fraser review builds and verified grouped PSD delivered; containment and open-lot LISTING fidelity passed. Native vehicle, paint, fixture and seam defects still block publication. See private `RE-030/report.md`.
+- RE-029: delivered both Fraser layer stacks and seven private sheets. Outside-mask and sign checks passed; vehicle remnants and fixture/paint defects block publication. See private `RE-029/report.md`.
 - RE-028: aligned and checked five Fraser whole-lot clean plates. A2 is the recommended base for detail transfer; B2 led blind review. See private `RE-028/report.md`.
 - RE-027: compared Fraser fill methods against the frozen yardstick, clone detection, held-out texture scoring and blind vision. See private `RE-027/report.md`.
 - RE-026: reproduced the fake-hole audit ranking and passed both paint targets at both site 1 sizes. Center-row review has two flagged mandatory removals and eleven vehicles kept.
@@ -94,14 +101,11 @@
 - RE-023: delivered a 29-ID aggressive, no-LaMa cleanup draft and blinded hand-edit comparison. All 13 clusters used best-effort candidates; none passed every gate. See private `RE-023/report.md`.
 - RE-022: delivered Fraser satellite overlay and two-pass clean-slate review in the private `RE-022/` exchange. Center/truck removals failed native review and were restored in the selected composite. The attempted restripe remains available for comparison.
 
-- RE-021: added `lotmodel`, stage-7 mask containment, and a native endpoint comparison CLI. The reference fit pass improved manual geometric matches from 5 to 13 of 104; a fixed-layout automatic replay improved from 0 to 2. Visual acceptance remains open; see private `RE-021/report.md`.
-
-- RE-020: delivered typed source paint, fitted row/zone review, V1 drift and native crops under private `v3/fraser/round3/skeleton_v2/`. See `RE-020/report.md` for coverage, calibration and truck-hatch blockers.
-
-- RE-019: delivered three Fraser review overlays to Berj's Mac and private `v3/fraser/round3/`. The 60-ID ledger proposes 8 removals, 2 conditional removals and 50 keeps. See private `RE-019/report.md` for fit residuals and the unresolved #65 hatch.
-
 ## Earlier Changes
 
+- RE-021: added `lotmodel`, stage-7 mask containment, and a native endpoint comparison CLI. The reference fit pass improved manual geometric matches from 5 to 13 of 104; a fixed-layout automatic replay improved from 0 to 2. Visual acceptance remains open; see private `RE-021/report.md`.
+- RE-020: delivered typed source paint, fitted row/zone review, V1 drift and native crops under private `v3/fraser/round3/skeleton_v2/`. See `RE-020/report.md` for coverage, calibration and truck-hatch blockers.
+- RE-019: delivered three Fraser review overlays to Berj's Mac and private `v3/fraser/round3/`. The 60-ID ledger proposes 8 removals, 2 conditional removals and 50 keeps. See private `RE-019/report.md` for fit residuals and the unresolved #65 hatch.
 - RE-018: Fraser run-02 applies the round-two baseline to the full removal cohort on frozen V1. The round-two `all` entry point writes to private `v3/fraser/run-02`; see private `RE-018/report.md` for the worst-first review and results.
 - RE-017: Fraser round-2 review inventory has 59 removals and one fixed corral. `pipeline/v3/lane1/round2.py`, `round2/` (under `pipeline/v3/`), `checks_v2/` and `lane5/round2.py` build instance outlines, protection/overlay, ranking and layered best-effort assembly on V1. The three-car smoke passed containment; no fill won blind review. See private RE-017/report.md before running the full lot.
 - `RE-012`: published review-only Fraser keep and paint maps, including unobstructed #36 corral traces. Verified zero overlap with lane 1 vehicle envelopes outside reviewed pole cores; paint continuation is disabled. See private RE-012/report.md.
@@ -124,6 +128,9 @@
 
 ## Known Issues
 
+- RE-031 is review-only: exact sign and lot-boundary pixel checks do not clear clipped cars, residual markings, or misregistered fixtures. The condition overlay is an automatic candidate map and needs manual correction.
+- RE-030 is review-only: all four variants fail the frozen cutout yardstick, no hidden paint track cleared dual-stub support, and clipped vehicles, curb/wire discontinuities and corral gaps remain.
+- RE-029 is review-only: Savvy projects across the lot boundary, fixture traces are incomplete, no listing paint track passed dual-stub evidence, and neither version passed the cutout yardstick.
 - RE-028 plates are review-only. All have sign drift and soft pavement; the C outputs also removed a fixed lamp. A2 needs V1 fixture/detail restoration and residual pavement cleanup.
 - RE-027 is review-only. Complete hidden structure of real Fraser removals could not be certified from visible stubs.
 - RE-026 is review-only: no fake-hole candidate passed every gate. The truck edit still shows its outline, shadow mismatch, and incomplete wire and hatch transfer. See private `RE-026/report.md`.
