@@ -34,6 +34,7 @@
 - RE-007's default `pipeline/run.py` delegates to `full_pipeline.py`: audited A/B generations, native ADE/YOLO/SAM2 stages, daylight finishing, Codex Rule #1 decisions, exemplar-first contained cleanup, calibrated checks, and private delivery/review packaging. Each heavy stage is a bounded subprocess. `--legacy` retains the earlier runner. RE-008 freezes future daylight work at old V1; its task-local offline execution reuses this cleanup code without invoking the generation stages.
 - Fraser v3 lane 1 builds the editable lot, candidate envelopes and grouped car-rule inventory from the frozen V1 frame. Lane 2 markings provide a keep-and-flag rule; downstream assembly uses the inventory with the independent keep mask and fill checks.
 - The standalone v3 outline CLI combines map semantics, native lines and Codex grid traces into a review mask with per-stretch provenance.
+- The v3 outline CLI also runs the preset-driven sector judge: randomized blind ballots, planted-error controls, one scoped repaint/rejudge, and stitched results with per-sector provenance.
 - Fraser v3 lane 2 replays source-visible fixture and paint traces on frozen V1. The exchange is review-required and has no certified paint continuation strips.
 - Fraser round 3a combines frozen V1, round-2 masks and lane-2 traces into independent ground, skeleton and cleanup-decision previews.
 - Fraser skeleton v2 compares original dusk paint with registered V1, classifies supported paint by role and fits review-only row/zone geometry in the source frame.
@@ -60,6 +61,7 @@
 - `pipeline/v3/inspect/v2.py`, `refine.py`: registered-pair ranking and private-recipe L2 repair layers with PSD recomposition proof.
 - `pipeline/v3/cleanslate/{outline,strip_fill,ground_features}.py` and `pipeline/v3/inspect/v3.py`: native typed outline/QA, bounded same-row fills, permanent-feature proposals and replay, and edge-band/feature inspection.
 - `pipeline/v3/outline/`: reusable lot outline runner, scaled line tool, grid tracer, meaning adjudication, controlled chooser and overlays. See its `TOOLS.md`.
+- `pipeline/v3/judge/`: reusable sector vote engine, outline preset, standalone CLI, guarded Codex backend, native repaint redo, and review sheets. See its `TOOLS.md`.
 - `pipeline/v3/correct/`: standalone native Fraser correction CLI, frozen local checks, rollback ledger, blind retouch-tile review, and PNG/PSD delivery.
 - `pipeline/v3/yardstick/` and `pipeline/v3/remover/`: standalone offline Fraser fake-hole scoring, visible-stub row fit, center-row compositing and comparison packaging.
 - `pipeline/v3/bakeoff/`: standalone Fraser method replay, frozen judging, and private comparison packaging. See its README for prerequisites and phase commands.
@@ -95,6 +97,7 @@
 
 ## Last 10 Changes
 
+- RE-036: added the sector judge with a Fraser replay of map, line, fine and wide candidates. See the private RE-036 report for the per-sector and redo outcomes.
 - RE-035: built a photo-only lot outline pipeline with a color map, native lines, GPT grid traces and per-stretch certification.
 - RE-034: Fraser review candidate on frozen RE-033 with a traced pavement boundary, local clear patches, source ground-feature replay, and inspector v3. See the private report for open visual and exact-containment gates.
 - RE-033: ranked L2 defects and rendered ten localized repair layers. Exam reached 7/10 in the top 20 and 9/10 among serious flags. Exact containment and signs passed; residual fragments and other serious flags hold the image for review.
@@ -105,10 +108,10 @@
 - RE-028: aligned and checked five Fraser whole-lot clean plates. A2 is the recommended base for detail transfer; B2 led blind review. See private `RE-028/report.md`.
 - RE-027: compared Fraser fill methods against the frozen yardstick, clone detection, held-out texture scoring and blind vision. See private `RE-027/report.md`.
 - RE-026: reproduced the fake-hole audit ranking and passed both paint targets at both site 1 sizes. Center-row review has two flagged mandatory removals and eleven vehicles kept.
-- RE-025: published Fraser correction round 1 in private `RE-025/`. Exact graded-V1 containment and kept-pixel checks passed; unresolved local defects remain boxed for Berj.
 
 ## Earlier Changes
 
+- RE-025: published Fraser correction round 1 in private `RE-025/`. Exact graded-V1 containment and kept-pixel checks passed; unresolved local defects remain boxed for Berj.
 - RE-024: published Fraser review composite and audit in private `RE-024/`. Repainted center rows, dry-filled Savvy foreground, restored known keep pixels; aerial validation and native seam gates did not pass.
 - RE-023: delivered a 29-ID aggressive, no-LaMa cleanup draft and blinded hand-edit comparison. All 13 clusters used best-effort candidates; none passed every gate. See private `RE-023/report.md`.
 - RE-022: delivered Fraser satellite overlay and two-pass clean-slate review in the private `RE-022/` exchange. Center/truck removals failed native review and were restored in the selected composite. The attempted restripe remains available for comparison.
@@ -137,6 +140,7 @@
 
 ## Known Issues
 
+- The sector judge's outline redo requires an RTrees-enabled OpenCV (`cv2.ml`); it was exercised with OpenCV 4.13. Model votes are review evidence, not property or release certification.
 - RE-035 certificates describe visible edge evidence, not property ownership or release approval. The rear drive needs parcel verification; no second property photo was available for generalization testing.
 - RE-033 remains review-only: inspector v2 still over-flags and does not certify a clear lot. Native building silhouettes, fixture masks, and exact wire continuation need review before hands-off release.
 - RE-032 remains review-only: crossing objects fall back when curb/building geometry is unsupported, and inspector flags still need visual adjudication.

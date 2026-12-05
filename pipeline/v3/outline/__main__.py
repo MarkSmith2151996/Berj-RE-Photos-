@@ -58,7 +58,7 @@ def analyze(img, idx, body, path):
     return cs,prob,seg
 
 
-def pipeline(photo, colormap, cars, out, clues=None, workers=4):
+def pipeline(photo, colormap, cars, out, clues=None, workers=4, sector_judge=False):
     out.mkdir(parents=True,exist_ok=True)
     colormap = colormap or generate(photo,out)
     img,idx,body = inputs(photo,colormap,cars)
@@ -66,6 +66,7 @@ def pipeline(photo, colormap, cars, out, clues=None, workers=4):
     s = img.shape[1]/5280
     from .lot_outline_lines import contours
     base = contours(idx,img.shape[:2],s)
+    initial_base = base
     with ThreadPoolExecutor(3) as pool:
         fs = {n:pool.submit(trace,img,base,n,out/'initial'/n,workers=workers) for n in PRESETS}
         f = pool.submit(locate,img,out/'locator',clues)
@@ -109,6 +110,20 @@ def pipeline(photo, colormap, cars, out, clues=None, workers=4):
                    inputs={k:hashlib.file_digest(p.open('rb'),'sha256').hexdigest() for k,p in
                            [('photo',photo),('color_map',colormap),('cars',cars)] if p})
     (out/'summary.json').write_text(json.dumps(results,indent=2))
+    if sector_judge:
+        from pipeline.v3.judge.__main__ import run as judge_outline
+
+        # Export independently of the RE-035 calibration winner and retain the
+        # RE-035 products at their existing paths for reproducible comparisons.
+        for preset,preset_trace in [('fine',tr if name=='fine' else traces['fine']),('wide',traces['wide'])]:
+            anchor = cs if preset=='fine' and name=='fine' else initial_base
+            if len(anchor) != len(preset_trace) or any(len(c['ps']) != len(q) for c,(q,_) in zip(anchor,preset_trace)):
+                raise ValueError(f'{preset} trace/contour frame mismatch')
+            cv.imwrite(str(out/f'lot-{preset}.png'),mask([dict(c,q=q) for c,(q,_) in zip(anchor,preset_trace)],img.shape[:2]))
+        candidates = {'map':out/'lot-map.png','lines':out/'lot-lines.png',
+                      **{preset:out/f'lot-{preset}.png' for preset in PRESETS}}
+        del lab, prob, img
+        judge_outline(photo,candidates,out/'corrected-map.png',out/'sector-judge',workers=workers)
 
 
 def main():
@@ -116,8 +131,10 @@ def main():
     p.add_argument('--image',required=True,type=Path); p.add_argument('--out',required=True,type=Path)
     for name in ('colormap','cars','clues'): p.add_argument('--'+name,type=Path)
     p.add_argument('--workers',type=int,choices=range(1,5),default=4)
+    p.add_argument('--skip-sector-judge',action='store_true',help='Replay only the RE-035 workflow')
     a = p.parse_args()
-    pipeline(a.image,a.colormap,a.cars,a.out,json.loads(a.clues.read_text()) if a.clues else None,a.workers)
+    pipeline(a.image,a.colormap,a.cars,a.out,json.loads(a.clues.read_text()) if a.clues else None,
+             a.workers,sector_judge=not a.skip_sector_judge)
 
 
 if __name__=='__main__': main()

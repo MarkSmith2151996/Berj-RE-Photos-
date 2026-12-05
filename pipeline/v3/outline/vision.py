@@ -98,18 +98,18 @@ def decode(points, origin, cell, shape):
         return None
 
 
-def batches(root, jobs, prompt, size, workers, cap):
+def batches(root, jobs, prompt, size, workers, cap, query=ask):
     groups = [jobs[i:i+size] for i in range(0, len(jobs), size)][:cap]
     def run(pair):
         i, group = pair
-        return ask(root / f'batch-{i:03}', [p for _, p in group], prompt)
+        return query(root / f'batch-{i:03}', [p for _, p in group], prompt)
     with ThreadPoolExecutor(max_workers=workers) as pool:
         return {k: v for answer in pool.map(run, enumerate(groups)) for k, v in answer.items()}
 
 
-def trace(img, contours, name, root, workers=3, cap=36):
+def trace(img, contours, name, root, workers=3, cap=36, query=ask, scale=None, replay=None):
     side, cell, zoom, size = PRESETS[name]
-    scale = img.shape[1] / 5280
+    scale = img.shape[1] / 5280 if scale is None else scale
     side, cell = max(48, round(side * scale)), max(3, round(cell * scale))
     root.mkdir(parents=True, exist_ok=True)
     jobs, meta = [], {}
@@ -139,7 +139,7 @@ def trace(img, contours, name, root, workers=3, cap=36):
               'from the top-left corner of that cell, fractions in [0,1). Use extra vertices for curves. '
               'Return only JSON with one key per image, e.g. {"T0000":[[2,3,0.4,0.2],[7,4,0.2,0.5]],"T0001":"unsure"}. '
               'Do not use tools or image generation.')
-    answers = batches(root, jobs, prompt, size, workers, cap)
+    answers = batches(root, jobs, prompt, size, workers, cap, query) if replay is None else replay
     from scipy.spatial import cKDTree
     offsets = [np.zeros(len(c['ps'])) for c in contours]
     weights = [np.zeros(len(c['ps'])) for c in contours]

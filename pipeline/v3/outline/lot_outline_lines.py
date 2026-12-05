@@ -207,10 +207,10 @@ def mask(cs, shape, key='q'):
     return out
 
 
-def run(img, idx, cars):
+def run(img, idx, cars, *, scale=None):
     if not (idx==0).any():
         raise ValueError('Color map contains no lot pixels')
-    s = img.shape[1]/5280
+    s = img.shape[1]/5280 if scale is None else scale
     y0 = max(0,int(np.flatnonzero((idx==0).any(1))[0]*img.shape[0]/idx.shape[0])-px(200,s))
     prob = surface(img,idx,cars,y0,s)
     cs = contours(idx,img.shape[:2],s); seg = segments(img,y0,s)
