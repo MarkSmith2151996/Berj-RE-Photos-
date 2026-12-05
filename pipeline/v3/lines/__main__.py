@@ -1,0 +1,67 @@
+"""Run one property photo through independently callable paint stages."""
+import argparse
+from pathlib import Path
+import subprocess
+import sys
+import cv2 as cv
+
+from .photo import Photo, decode, dump
+from .wipe import paint_wipe
+from .layout import build_layout
+from .render import render_lines
+
+
+def judge_lines(photo, workers=4, limit=0):
+    from ..judge.lines import judge
+    def rgb(p): return cv.cvtColor(decode(p),cv.COLOR_BGR2RGB)
+    alpha=cv.imread(str(photo.out/'fresh-lines.png'),cv.IMREAD_UNCHANGED)[...,3]
+    if not limit:
+        summary=dict(sectors=0,fallback='vision budget zero',unresolved=[])
+    else:
+        summary=judge(rgb(photo.image),rgb(photo.out/'clean.png'),rgb(photo.out/'fresh.png'),
+                      rgb(photo.out/'matched.png'),alpha,photo.out/'judge',workers,limit)
+    dump(photo.out/'lines-judge.json',summary)
+
+
+def register_camera(photo):
+    from .layout import discover,row_tracks
+    from .registration import photo_registration
+    import numpy as np
+    src,_,lot,keep=photo.load(); conf=photo.data(); allowed=lot&~keep
+    if 'rows' in conf:
+        rows=[(np.asarray(r['indices']),np.asarray(r['lines_px']),r['color']) for r in conf['rows'] if len(r['indices'])>=2]
+    else:
+        visible=conf.get('visible_markings')
+        occ=photo.get_mask(photo.occlusion,lot.shape)
+        rows=row_tracks(discover(src,allowed&~occ) if visible is None else visible)
+    photo_registration(photo,src,allowed,rows)
+
+
+STAGES={'wipe':paint_wipe,'layout':build_layout,'registration':register_camera,'render':render_lines}
+
+
+def run_lines(photo: Photo, *, workers: int = 4, vision_limit: int = 0):
+    """Run bounded native stages in separate processes, stopping at first error."""
+    base=[sys.executable,'-B','-m','pipeline.v3.lines']
+    opts=['--workers',str(workers),'--vision-limit',str(vision_limit)]
+    for k,v in vars(photo).items():
+        if v is not None: opts.extend((f'--{k}',str(v)))
+    for stage in ('wipe','layout','render','judge'):
+        subprocess.run([*base,stage,*opts],check=True)
+
+
+def main():
+    parser=argparse.ArgumentParser(__doc__)
+    parser.add_argument('stage',choices=('all',*STAGES,'judge'))
+    for k in ('image','slab','outline','keep','original','out'):
+        parser.add_argument(f'--{k}',type=Path,required=True)
+    for k in ('recipe','occlusion','paint'): parser.add_argument(f'--{k}',type=Path)
+    parser.add_argument('--workers',type=int,default=4); parser.add_argument('--vision-limit',type=int,default=0)
+    args=vars(parser.parse_args()); stage=args.pop('stage'); workers=args.pop('workers'); limit=args.pop('vision_limit')
+    photo=Photo(**args); photo.out.mkdir(parents=True,exist_ok=True); cv.setNumThreads(4)
+    if stage=='all': run_lines(photo,workers=workers,vision_limit=limit)
+    elif stage=='judge': judge_lines(photo,workers,limit)
+    else: STAGES[stage](photo)
+
+
+if __name__=='__main__': main()
