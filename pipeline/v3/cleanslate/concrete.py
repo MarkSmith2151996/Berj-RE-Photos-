@@ -9,11 +9,21 @@ import cv2 as cv
 import numpy as np
 from .whole_lot import codex, dump, sha
 
-PROMPT = """Edit image 1, a daylight aerial photo of part of a parking lot. The flat gray areas are masked out: leave them exactly as they are. Make exactly one change: empty the pavement.
+KEEP_GROUND = "KEEP EXACTLY AS THEY ARE: manholes, utility covers, drains, storm grates, concrete pads and panels, wheel stops, speed bumps and bollard bases, in their exact positions."
+
+PROMPT = f"""Edit image 1, a daylight aerial photo of part of a parking lot. The flat gray areas are masked out: leave them exactly as they are. Make exactly one change: empty the pavement.
 REMOVE completely: every car, SUV, pickup, van and truck (including the green garbage truck), every person, trash and debris on the pavement, the shadow of every removed object, and every painted parking stripe, stall line, hatched area, arrow and painted symbol.
 FILL every removed area with the lot's own pavement, continued naturally from the open pavement right next to it: the same weathered gray tone and brightness, the same fine grain, the same soft uneven wear and mottling. It must look like a real photograph of an older empty lot, not freshly paved. Do not add new cracks, stains, puddles, patches, tire marks, lines or objects.
 KEEP EXACTLY AS THEY ARE: curbs, sidewalks, grass islands, light poles and their bases, overhead wires, cart corrals and all of their shadows; the daylight lighting, white balance and colors.
+{KEEP_GROUND}
 Do not crop, zoom, rotate, shift or change the framing. Photorealistic, high detail."""
+
+
+def spot_prompt(target: str) -> str:
+    return (f"Retouch only this local parking-lot defect: {target}. "
+            "Match the neighboring weathered pavement, shadow, and grain. Preserve the exact roof, wall, curb, sidewalk, grass, wires, fixtures and photo framing. "
+            "Remove visible vehicle fragments and their shadows completely where requested; do not remove trees' shadows.\n"
+            f"{KEEP_GROUND}")
 
 PRESET = dict(gray=128, edge=14, condition_sigma=24, condition_feather=3,
               feature_scale=1449, ransac=3.0, ecc_iterations=40,
