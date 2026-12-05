@@ -23,8 +23,8 @@ class Lines:
         return Image.fromarray(value)
 
 
-def judge(source, clean, fresh, matched, alpha, out, workers, limit):
-    sectors=[]; controls=[]
+def sectors_for(alpha):
+    sectors=[]
     h,w=alpha.shape
     dy,dx=px(w,290),px(w,500); mx,my=px(w,48),px(w,42)
     for y in range(0,h,dy):
@@ -34,12 +34,18 @@ def judge(source, clean, fresh, matched, alpha, out, workers, limit):
             a,b,r,d=box
             focus=alpha[b:d,a:r]>0
             sectors.append(Sector(f'L{len(sectors)+1:02}',box,'lined pavement',focus,focus.astype(np.float32),force=True))
+    return sectors
+
+
+def judge(source, clean, fresh, matched, alpha, out, workers, limit):
+    sectors=sectors_for(alpha); controls=[]; w=alpha.shape[1]
     if not sectors:
         return dict(sectors=0,settlements={},preferences={},control_types={},unresolved=[],
                     fallback='no visible paint; no vision calls')
     ranked=sorted(sectors,key=lambda s:int(s.focus.sum()),reverse=True)
     # Richly painted native crops selected from this photo, never fixed locations.
-    for num, kind in enumerate(('shifted','missing','doubled')):
+    types=('shifted','missing','doubled','extra_row')
+    for num, kind in enumerate(types):
         box=ranked[num%len(ranked)].box
         a,b,r,d=box
         good=fresh[b:d,a:r]; plain=clean[b:d,a:r]
@@ -52,6 +58,14 @@ def judge(source, clean, fresh, matched, alpha, out, workers, limit):
         if not np.any(core&m): core[:]=True
         if kind in ('shifted','missing'): bad[core&m]=plain[core&m]
         if kind in ('shifted','doubled'): bad[core&shifted]=shift[core&shifted]
+        if kind=='extra_row':
+            distance=min(d-b-1,max(step+1,px(w,76)))
+            extra=np.float32([[1,0,0],[0,1,distance]])
+            displaced=cv.warpAffine(m.astype(np.uint8),extra,(r-a,d-b))>0
+            if not np.any(displaced&~m):
+                extra[1,2]=-distance
+                displaced=cv.warpAffine(m.astype(np.uint8),extra,(r-a,d-b))>0
+            paint=cv.warpAffine(good,extra,(r-a,d-b)); bad[displaced&~m]=paint[displaced&~m]
         control=Sector('control-'+kind,box,'planted paint error',m,m.astype(np.float32),force=True)
         controls.append(Control(Round(control,{'correct':good,kind:bad}),kind,'correct'))
     engine=Judge(source,Lines(),controls,Codex(out,vision_limit=limit,generation_limit=0).vision,out,
@@ -62,5 +76,5 @@ def judge(source, clean, fresh, matched, alpha, out, workers, limit):
                 control_types={c:{'caught':sum(r['planted']==c and not r['discard'] for r in checks),
                                   'total':sum(r['planted']==c for r in checks),
                                   'selected_correct':sum(r['planted']==c and r['vote']=='correct' for r in checks)}
-                               for c in ('shifted','missing','doubled')},
+                                for c in types},
                 unresolved=[r['id'] for r in rows if r['settlement']=='unresolved'])

@@ -30,8 +30,9 @@ def image_tool_calls(session):
 
 
 class Codex:
-    def __init__(self, root: Path, vision_limit=300, generation_limit=8, model=None):
+    def __init__(self, root: Path, vision_limit=300, generation_limit=8, model=None, ephemeral=False):
         self.root, self.model = root.resolve(), model
+        self.ephemeral = ephemeral
         self.limits = {'vision':min(vision_limit,300),'generation':min(generation_limit,8)}
         self.lock = Lock()
 
@@ -67,6 +68,7 @@ class Codex:
         (folder/'prompt.txt').write_text(prompt)
         cmd = ['codex','exec','--ignore-user-config','--ignore-rules','--skip-git-repo-check',
                '--json','--color','never','-C',str(folder.resolve()),'-o',str(out.resolve())]
+        if self.ephemeral: cmd += ['--ephemeral']
         cmd += ['--disable','image_generation','-s','read-only'] if kind=='vision' else [
                '--enable','image_generation','-s','workspace-write']
         if self.model:

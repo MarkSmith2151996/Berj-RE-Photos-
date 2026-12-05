@@ -222,6 +222,4 @@ def build_layout(photo):
     for e in elements:
         color={'visible':(65,230,70),'pattern':(80,90,250),'satellite':(240,175,45)}[e['source']]
         p=np.asarray(e['photo_px']); cv.polylines(overlay,[p.round().astype(np.int32)],e['fill'],color,px(src.shape[1],3),cv.LINE_AA)
-        if sat is not None: cv.polylines(sat,[project(sat_transform,p).round().astype(np.int32)],e['fill'],color,1,cv.LINE_AA)
     save(photo.out/'layout_on_image.jpg',overlay)
-    if sat is not None: save(photo.out/'layout_on_satellite.jpg',sat)

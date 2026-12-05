@@ -46,21 +46,25 @@ def run_lines(photo: Photo, *, workers: int = 4, vision_limit: int = 0):
     opts=['--workers',str(workers),'--vision-limit',str(vision_limit)]
     for k,v in vars(photo).items():
         if v is not None: opts.extend((f'--{k}',str(v)))
-    for stage in ('wipe','layout','render','judge'):
+    for stage in ('wipe','layout','overhead' if photo.reference else 'render','judge'):
         subprocess.run([*base,stage,*opts],check=True)
 
 
 def main():
     parser=argparse.ArgumentParser(__doc__)
-    parser.add_argument('stage',choices=('all',*STAGES,'judge'))
+    parser.add_argument('stage',choices=('all',*STAGES,'overhead','judge'))
     for k in ('image','slab','outline','keep','original','out'):
         parser.add_argument(f'--{k}',type=Path,required=True)
-    for k in ('recipe','occlusion','paint'): parser.add_argument(f'--{k}',type=Path)
+    for k in ('recipe','occlusion','paint','reference'): parser.add_argument(f'--{k}',type=Path)
     parser.add_argument('--workers',type=int,default=4); parser.add_argument('--vision-limit',type=int,default=0)
     args=vars(parser.parse_args()); stage=args.pop('stage'); workers=args.pop('workers'); limit=args.pop('vision_limit')
     photo=Photo(**args); photo.out.mkdir(parents=True,exist_ok=True); cv.setNumThreads(4)
     if stage=='all': run_lines(photo,workers=workers,vision_limit=limit)
     elif stage=='judge': judge_lines(photo,workers,limit)
+    elif stage=='overhead':
+        from .overhead import run
+        if photo.reference is None: parser.error('overhead needs --reference JSON')
+        run(photo,workers,limit)
     else: STAGES[stage](photo)
 
 

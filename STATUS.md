@@ -63,7 +63,7 @@
 - `pipeline/v3/cleanslate/{outline,strip_fill,ground_features}.py` and `pipeline/v3/inspect/v3.py`: native typed outline/QA, bounded same-row fills, permanent-feature proposals and replay, and edge-band/feature inspection.
 - `pipeline/v3/outline/`: reusable lot outline runner, scaled line tool, grid tracer, meaning adjudication, controlled chooser and overlays. See its `TOOLS.md`.
 - `pipeline/v3/judge/`: reusable sector vote engine, outline preset, standalone CLI, guarded Codex backend, native repaint redo, and review sheets. See its `TOOLS.md`.
-- `pipeline/v3/lines/`: reusable per-photo paint-wipe, camera/row layout, Esri validation and alpha-layer rendering; `pipeline/v3/judge/lines.py` supplies the paint judge. See `pipeline/v3/lines/TOOLS.md`.
+- `pipeline/v3/lines/`: per-photo paint wipe, Google Chrome / public county reference capture, metric pattern inventory, held-out registration, V1-first indexed merge, alpha renderer and temporary paired pattern judge. See `pipeline/v3/lines/TOOLS.md`.
 - `pipeline/v3/correct/`: standalone native Fraser correction CLI, frozen local checks, rollback ledger, blind retouch-tile review, and PNG/PSD delivery.
 - `pipeline/v3/yardstick/` and `pipeline/v3/remover/`: standalone offline Fraser fake-hole scoring, visible-stub row fit, center-row compositing and comparison packaging.
 - `pipeline/v3/bakeoff/`: standalone Fraser method replay, frozen judging, and private comparison packaging. See its README for prerequisites and phase commands.
@@ -99,6 +99,7 @@
 
 ## Last 10 Changes
 
+- RE-038: added the overhead-backed lines runner and public county fallback. Fraser review outputs use overhead counts where V1 supplies row anchors; the held-out registration missed the 0.5-ft gate and coverage remains incomplete.
 - RE-037: produced a private Fraser two-finish restripe review and generalized the per-photo wipe, registration, layout, render and judge entry points. The Fraser report records registration and visual holds.
 - RE-036: added the sector judge with a Fraser replay of map, line, fine and wide candidates. See the private RE-036 report for the per-sector and redo outcomes.
 - RE-035: built a photo-only lot outline pipeline with a color map, native lines, GPT grid traces and per-stretch certification.
@@ -108,11 +109,11 @@
 - RE-031: built A, L1 and L2 from frozen V1 with source condition restored in separate layers. Zero changes outside the lot and in all five sign crops; visual release remains held. See private `RE-031/report.md`.
 - RE-030: four native Fraser review builds and verified grouped PSD delivered; containment and open-lot LISTING fidelity passed. Native vehicle, paint, fixture and seam defects still block publication. See private `RE-030/report.md`.
 - RE-029: delivered both Fraser layer stacks and seven private sheets. Outside-mask and sign checks passed; vehicle remnants and fixture/paint defects block publication. See private `RE-029/report.md`.
-- RE-028: aligned and checked five Fraser whole-lot clean plates. A2 is the recommended base for detail transfer; B2 led blind review. See private `RE-028/report.md`.
 - RE-027: compared Fraser fill methods against the frozen yardstick, clone detection, held-out texture scoring and blind vision. See private `RE-027/report.md`.
 
 ## Earlier Changes
 
+- RE-028: aligned and checked five Fraser whole-lot clean plates. A2 is the recommended base for detail transfer; B2 led blind review. See private `RE-028/report.md`.
 - RE-026: reproduced the fake-hole audit ranking and passed both paint targets at both site 1 sizes. Center-row review has two flagged mandatory removals and eleven vehicles kept.
 - RE-025: published Fraser correction round 1 in private `RE-025/`. Exact graded-V1 containment and kept-pixel checks passed; unresolved local defects remain boxed for Berj.
 - RE-024: published Fraser review composite and audit in private `RE-024/`. Repainted center rows, dry-filled Savvy foreground, restored known keep pixels; aerial validation and native seam gates did not pass.
@@ -143,6 +144,7 @@
 
 ## Known Issues
 
+- RE-038's automatic aerial detector produces candidate streaks, not a complete marking survey. Missing native row anchors or poor held-out registration keep placements unresolved. The Fraser review is not production-approved.
 - The sector judge's outline redo requires an RTrees-enabled OpenCV (`cv2.ml`); it was exercised with OpenCV 4.13. Model votes are review evidence, not property or release certification.
 - RE-035 certificates describe visible edge evidence, not property ownership or release approval. The rear drive needs parcel verification; no second property photo was available for generalization testing.
 - RE-033 remains review-only: inspector v2 still over-flags and does not certify a clear lot. Native building silhouettes, fixture masks, and exact wire continuation need review before hands-off release.

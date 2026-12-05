@@ -56,6 +56,7 @@ def render(clean, source, allowed, layout, look):
         rgb=np.asarray(layout['palette_bgr'][el['color']],np.float32)*lit[...,None]
         rgb=rgb+(grain*.4+pavement_grain*.38)[...,None]
         strength,wear=(.95,.08) if look=='fresh' else (.77,.30)
+        strength=min(1.,strength*el.get('paint_gain',1.))
         wear_map=rng.random(a.shape,dtype=np.float32)
         variation=(1-wear*wear_map)*(1-.43*wear*(a<180))
         a=np.rint(a*strength*variation).astype(np.uint8)

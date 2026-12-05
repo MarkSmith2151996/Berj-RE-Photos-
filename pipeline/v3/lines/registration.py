@@ -7,6 +7,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import urlopen
 import math
+from tempfile import TemporaryDirectory
 
 import cv2 as cv
 import numpy as np
@@ -177,16 +178,17 @@ def photo_registration(photo, src, allowed, rows):
              fallback='row pattern only',error='No metric camera/GPS/row evidence for imagery')
     sat=None; transform=None
     lat,lon=metadata['lat'],metadata['lon']
-    if metric and lat is not None and lon is not None and abs(lat)<80 and rows and conf.get('satellite',True):
+    if metric and lat is not None and lon is not None and abs(lat)<80 and rows and conf.get('satellite',False) and photo.reference is None:
         pts=project(H,np.concatenate([np.asarray(q).reshape(-1,2) for _,q,_ in rows])); e0,n0=np.min(pts,axis=0); e1,n1=np.max(pts,axis=0)
         errors=[]
-        scratch=photo.out/'private_tiles'; scratch.mkdir(exist_ok=True)
         for z in (20,19,18):
             x,y,ft=grid(z,lat,lon); ft_tile=256*ft; pad=max(8,.15*max(e1-e0,n1-n0))
             a,b,c,d=(math.floor(x+(e0-pad)/ft_tile),math.floor(y-(n1+pad)/ft_tile),
                      math.floor(x+(e1+pad)/ft_tile)+1,math.floor(y-(n0-pad)/ft_tile)+1)
             if not 0<(c-a)*(d-b)<=48: continue
-            try: sat=download(scratch,z,(a,b,c,d))
+            try:
+                with TemporaryDirectory(prefix='lines-esri-') as scratch:
+                    sat=download(Path(scratch),z,(a,b,c,d))
             except (RuntimeError,ValueError,OSError) as exc: errors.append(str(exc)); continue
             transform=np.linalg.inv(satellite_to_feet(z,a,b,lat,lon))@H
             auto=[]; sat_ink=evidence(sat); mask=np.full(sat.shape[:2],255,np.uint8)

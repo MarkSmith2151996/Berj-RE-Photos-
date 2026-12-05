@@ -32,6 +32,7 @@ class Photo:
     recipe: Path | None = None
     occlusion: Path | None = None
     paint: Path | None = None
+    reference: Path | None = None
 
     def load(self):
         src,slab=map(decode,(self.image,self.slab))
