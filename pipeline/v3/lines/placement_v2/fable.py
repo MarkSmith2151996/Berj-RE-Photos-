@@ -66,7 +66,16 @@ def raster(poly, lo, shape, line=False):
 
 
 def zone_score(poly, R, V, D, lo):
-    M = raster(poly, lo, R.shape); ring = cv.dilate(M, KER) - M; E = raster(poly, lo, R.shape, True); iv = (M * V).sum(); rv = (ring * V).sum(); ev = (E * V).sum(); vis = iv / max(M.sum(), 1)
+    # The polygon, its edge stroke and its dilated ring have finite support.
+    # Integrate the same masks only over that support (zeros elsewhere).
+    coords = np.round((poly-lo)/RES).astype(np.int64)
+    x0,y0 = np.clip(coords.min(0)-KER.shape[0]//2-1, 0, R.shape[::-1]); x1,y1 = np.clip(coords.max(0)+KER.shape[0]//2+2, 0, R.shape[::-1])
+    if x1<=x0 or y1<=y0: return -1.0, 0., 0., 0.
+    p=(coords-[x0,y0]).astype('int32'); M=np.zeros((y1-y0,x1-x0),'uint8'); E=np.zeros_like(M)
+    cv.fillPoly(M,[p],1); cv.polylines(E,[p],True,1,3)
+    ring=cv.dilate(M,KER)-M
+    sl=np.s_[y0:y1,x0:x1]; R,V,D=R[sl],V[sl],D[sl]
+    iv = (M * V).sum(); rv = (ring * V).sum(); ev = (E * V).sum(); vis = iv / max(M.sum(), 1)
     if vis < 0.35 or rv < 50 or ev < 20: return -1.0, vis, 0, 0
     inside = (D * M * V).sum() / iv; outside = (D * ring * V).sum() / rv; edge = (R * E * V).sum() / ev; return float(inside - outside + 0.5 * edge), float(vis), float(inside - outside), float(edge)
 
@@ -218,7 +227,7 @@ class Model:
     def fit_heights(self, x, Z, D, maps, max_shift=4.5):
         out = {}
         for g in self.groups:
-            P, W = D[g]; dist = np.hypot(*self.to_ground(x, P).mean(0)); lim = min(8., max_shift * x[5] / max(dist, 1e-3)); zs = np.arange(-lim, lim + 1e-6, 0.05); best = (-1, 0.0)
+            P, W = D[g]; dist = np.hypot(*self.to_ground(x, P).mean(0)); lim = max_shift * x[5] / dist if dist else 0.; zs = np.arange(-lim, lim + 1e-6, 0.05); best = (-1, 0.0)
             for z in zs:
                 a = self.parts(x, P, W, z, maps, 'ridge_fine'); s = a[0] / max(a[1], 1e-6) * min(1.0, a[1] / (0.25 * a[3])) - 2.0 * a[2] / a[3]
                 if s > best[0]: best = (s, float(z))
@@ -230,13 +239,17 @@ class Model:
         return out, known
 
     def solve(self, x0, D, maps, rounds=4, verbose=True):
+        return list(self.relief_rounds(x0, D, maps, rounds, verbose))[-1]
+
+    def relief_rounds(self, x0, D, maps, rounds=4, verbose=True):
         x = np.array(x0, float); Z = {g: 0.0 for g in self.groups}; sc = np.array((0.4, 1.5, 1.5, 0.3, 0.2, 2.0))
         for k in range(rounds):
             Z, known = self.fit_heights(x, Z, D, maps); m = (float(np.mean([Z[g] for g in known])) if known else 0.0); Z = {g: Z[g] - m for g in self.groups}; x[5] -= m      # heights are relative: their mean goes into the camera height
             for which in ('ridge_coarse', 'ridge_fine'):
                 r = minimize(lambda p: -self.total(p, Z, D, maps, which), x, method='Nelder-Mead', options=dict(xatol=0.01, fatol=1e-6, maxiter=600, initial_simplex=np.vstack([x, x + np.diag(sc * (0.5 if which == 'ridge_fine' else 1.0))]))); x = r.x
             if verbose: print(f"   round {k + 1}: score {self.total(x, Z, D, maps):.3f}  heading {x[0]:+.2f} pitch -{x[3]:.2f} roll {x[4]:+.2f} height {x[5] * FT:.2f} m  camera on trace {(-(rigid(x[0], 0, 0)[:2, :2].T @ x[1:3])).round(1)}  heights ft " + ' '.join(f"{Z[g]:+.1f}" for g in self.groups))
-        Z, known = self.fit_heights(x, Z, D, maps); return x, Z, known
+            Zf, known = self.fit_heights(x, Z, D, maps)
+            yield x.copy(), Zf, known
 
     def paint_offset(self, x, A, B, maps, reach=2.0, step=0.05, t0=0.08, t1=0.92, min_vis=0.3, min_peak=0.10):
         """A, B: ground feet (already registered). Returns (offset ft or None, peak, visible share)."""

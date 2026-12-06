@@ -64,16 +64,19 @@ run-capped 6G .venv/bin/python -B -m pipeline.v3.lines all \
 - **Chaining:** `lattice.chain` transfers only an adjacent row offset for a supported chain, checks count/extent, and snaps to local edge evidence. An unsnapped link cannot propagate. Independent extrapolated review hypotheses are labeled separately and never propagate. Check both confidence views before using either finish.
 - **Reference retention:** County capture is in memory. Pattern judge cards are temporary; only structured votes and capture metadata are written to the output.
 
-## Placement-only review (RE-042)
+## Connected parking placement and paint (RE-043)
 
 ```bash
-python -m pipeline.v3.lines placement-v2 --image photo.jpg --lot lot.png --cars body.png --keep keep.png --color-map colors.png --pattern pattern.json --camera camera.json --out /private/site/placement
+python -m pipeline.v3.lines placement-v2 --image photo.jpg --lot lot.png --cars body.png --keep keep.png --color-map colors.png --pattern pattern.json --camera camera.json --slab cleared.png --wipe-layer wipe_rgba.png --vision-limit 150 --out /private/site/placement
 ```
 
 - Use a common native photo frame. Masks are binary (nonzero = on). The color map may be lower resolution at the same aspect and framing: RE-035 class indices 0–6 or palette colors. Yellow building pixels clip the output; the lot mask clips every stroke, including antialiasing.
 - Derived `pattern.json` supplies ordered metric `rows[].lines_ft`, `id`, `start_ft`, `end_ft`, and `elements` (including optional `divider`/`hatch_outline` geometries in `feet`). Set `rows[].pair` for double rows; `_n`/`_s` IDs with a shared stem also pair. An optional `--graph` supplies reviewed zone-to-row associations and outlines; otherwise nearest finite stall row is used.
 - `camera.json` requires `photo_to_feet`, `focal_px`, `principal_px`, `pitch_deg`, `roll_deg`, and `height_m`. `--extra-paint aligned.jpg` uses a second exposure only as paint evidence. `--views views.json` optionally provides a mapping of crop names to native `[left,top,right,bottom]` rectangles.
-- Full-circle rotation and ±8% scale seed the Fable photo-space camera/relief refinement, rigid pair-with-zones fit, per-line readings, and independent zone/stripe fits. Green is own paint; blue is carried; light blue is the rigid row position beyond measurements; dashed red is an unconfirmed review hypothesis. `placement.json` and the ledgers distinguish candidate coordinates from visible fragments. `experiments.json` records which refinements passed. `--benchmark` also saves an unmodified port baseline.
+- **Placement (`chat.py`, `fable.py`):** Full-circle and ±8% scale seed Fable's four relief rounds. The highest own-paint line count wins; `camera_candidates.json` also records whole-lot scores. `--alternate-start` adds a second six-vector joint camera seed. `--fit-workers` parallelizes the exact pair fits on Linux. `--placement-only` stops before the connected template.
+- **Template and checker (`connected.py`):** Make a shared spine per double row, fit each half's regular stall origins and rail, attach and rank surveyed hatch outlines, clip hatch stripes to their outline and trim conflicts. `rules.json` distinguishes raw, proposed and repaired violations. Green denotes directly supported geometry; blue is carried or clipped; red is withheld. These are confidence labels, not certification. Review unresolved sub-foot paint residuals before using a render.
+- **Reviewer (`reviewer.py`):** With `--slab` and positive `--vision-limit`, use Codex ChatGPT login with no API key or image generation. Twelve planted controls precede the native paired checks. Only a class caught in both controls is eligible to suggest an edit; deterministic evidence and a fresh audit must support it. Run up to three rounds, stopping when no correction qualifies. `reviewer.json` includes failed calls and applied/rejected suggestions.
+- **Painter (`painter.py`):** Use `--slab` and optional registered four-channel `--wipe-layer`. Preserve keep pixels, draw physically scaled strokes from the shared model and produce fresh/worn JPEGs, a far-row contrast comparison and residual candidates. Requires Shapely 2.1+ in addition to the existing NumPy, SciPy and OpenCV environment. `--resume-placement` accepts the same run's `before/observations.json` with registered inputs for replay.
 
 ### Input preparation
 

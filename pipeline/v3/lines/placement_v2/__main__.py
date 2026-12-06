@@ -50,8 +50,17 @@ def main(argv=None):
     p.add_argument('--sensor-width-mm', type=float)
     p.add_argument('--stall-step-ft', type=float)
     p.add_argument('--threads', type=int, default=2)
+    p.add_argument('--fit-workers', type=int, default=1)
     p.add_argument('--make-inputs', action='store_true')
     p.add_argument('--benchmark', action='store_true', help='Save the unmodified port overlays as well as the final overlays')
+    p.add_argument('--alternate-start', type=Path, help='Optional archived joint camera six-vector (.npy)')
+    p.add_argument('--start-only', action='store_true', help='Replay alternate start without the general search')
+    p.add_argument('--resume-placement', type=Path, help='Reuse matching before/observations.json')
+    p.add_argument('--placement-only', action='store_true')
+    p.add_argument('--slab', type=Path)
+    p.add_argument('--wipe-layer', type=Path)
+    p.add_argument('--vision-limit', type=int, default=0, choices=range(151), metavar='0..150')
+    p.add_argument('--vision-workers', type=int, default=4)
     args = p.parse_args(argv)
     cv.setNumThreads(args.threads)
     photo = image(args.image)
@@ -74,14 +83,41 @@ def main(argv=None):
     graph = load(args.graph) if args.graph else associations(pattern)
     model = Model(load(args.camera), pattern, graph)
     light, maps = evidence.maps(photo, lot, cars, keep, bad, extra)
-    reg, score = evidence.register(model, light, maps['base'], lot, cars)
-    pts, weights = sample(model.segments())
-    x0 = model.start_from_bird(reg, lot)
-    x = model.refine(model.refine(x0, pts, weights, maps['base'], free=(0,1,2)), pts, weights, maps['base'])
-    print('joint', x, flush=True)
-    x, z, known = model.solve(x, model.data(), maps['base'])
-    from .deliver import run
-    run(args, model, photo, lot, buildings, maps, x, z, dict(similarity=reg, score=score, heights_measured=known))
+    from .chat import select, improve, trim_for_replay
+    from .deliver import save_result
+    if args.resume_placement:
+        from .finish import run
+        b=load(args.resume_placement)
+        rs=dict(rows=b['rows'],pairs=b['pairs'],elements=b['dividers'])
+        run(args,model,np.asarray(b['camera_parameters']),b['relief_ft'],rs,b['zones'],maps[b['registration'].get('exposure','base')],photo,lot,buildings,keep)
+        return
+    starts,registration = {},{}
+    if not args.start_only:
+        reg, score = evidence.register(model, light, maps['base'], lot, cars)
+        pts, weights = sample(model.segments())
+        x0 = model.start_from_bird(reg, lot)
+        x = model.refine(model.refine(x0, pts, weights, maps['base'], free=(0,1,2)), pts, weights, maps['base'])
+        print('joint', x, flush=True)
+        starts['general']=x
+        registration.update(similarity=reg,score=score)
+    if args.alternate_start:
+        a = np.load(args.alternate_start, allow_pickle=False)
+        if a.shape != (6,) or not np.isfinite(a).all() or a[5] <= 0:
+            p.error('Alternate start must be a finite six-vector with positive height')
+        starts['archive'] = a
+    if not starts:
+        p.error('--start-only requires --alternate-start')
+    x, z, rs, zs, m, table = select(model, starts, maps, args.fit_workers)
+    registration['exposure'] = next(k for k,v in maps.items() if v is m)
+    dump(args.out/'camera_candidates.json', table)
+    rs, zs = improve(model, x, z, rs, zs, m)
+    before = args.out if args.placement_only else args.out/'before'
+    before.mkdir(exist_ok=True)
+    dump(before/'observations.json', dict(rows=rs['rows'],pairs=rs['pairs'],zones=zs,dividers=rs['elements'],camera_parameters=x,relief_ft=z,registration=registration))
+    save_result(args, before, model, x, z, trim_for_replay(rs,zs), zs, photo, lot, buildings, registration)
+    if not args.placement_only:
+        from .finish import run
+        run(args,model,x,z,rs,zs,m,photo,lot,buildings,keep)
 
 
 if __name__ == '__main__':

@@ -7,7 +7,7 @@ def associations(pattern):
     """Associate derived divider/zone vectors to the closest finite stall row."""
     zones = []
     for e in pattern.get('elements', []):
-        if e['type'] not in ('hatch_outline', 'divider'):
+        if e['type'] not in ('hatch_outline', 'divider', 'ada_stall'):
             continue
         p = np.asarray(e['feet'], float)
         def distance(row):
@@ -18,7 +18,7 @@ def associations(pattern):
             return np.linalg.norm(a+t[:,None]*d-p.mean(0),axis=1).min()
         owner = e.get('row') or min(pattern['rows'], key=distance)['id']
         zones.append(dict(id=e['id'], row=owner,
-                          type='striped_zone' if e['type']=='hatch_outline' else 'divider',
+                          type='striped_zone' if e['type']=='hatch_outline' else e['type'],
                           settings=dict(outline_ft=p.tolist(), stripe_angle_deg=0)))
     return dict(zones=zones)
 
