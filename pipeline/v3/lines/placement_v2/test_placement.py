@@ -39,3 +39,31 @@ def test_raw_pattern_supports_dividers_and_hatches_without_graph():
     rows,zones=layout(pattern)
     assert rows['one']['paths'].shape==(3,2,2)
     assert [z['type'] for z in zones]==['single_line','striped_zone']
+
+
+def test_fable_zone_can_carry_a_pair_only_with_close_paint():
+    from .fable import statuses
+    rows = dict(rows={'a':dict(pair='p',measured=0,own=False)},pairs={'p':dict(anchored=True)})
+    zone = dict(pair='p',ok=True,move=[1.9,0,0])
+    assert statuses(rows,{'z':zone})[0]['a']=='blue'
+    zone['move'][0]=2.1
+    assert statuses(rows,{'z':zone})[0]['a']=='red'
+
+
+def test_visibility_retains_separate_spans_on_either_side_of_building():
+    from .deliver import chunks
+    lot=np.ones((20,20),bool); lot[:,18:]=False
+    building=np.zeros_like(lot); building[:,8:11]=True
+    spans,behind,outside=chunks([0,10],[19,10],lot,building)
+    assert behind and outside and len(spans)==2
+    assert spans[0][1][0]<8 and 10.5<=spans[1][0][0]<12 and spans[1][1][0]<18
+
+
+def test_round2_projection_roundtrips_paint_location():
+    from .fable import Model
+    model=Model(dict(photo_to_feet=np.eye(3),focal_px=700,principal_px=[540,360],height_m=30,pitch_deg=-20,roll_deg=2),
+                dict(rows=[dict(id='single')]),dict(zones=[]))
+    ground=np.array([[80,10],[120,-8]])
+    camera=np.array([0,0,0,20,2,100])
+    img=model.g2p(camera,ground)
+    np.testing.assert_allclose(model.px_to_ground(img,*camera[3:]),ground,atol=1e-10)

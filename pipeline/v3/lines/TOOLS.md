@@ -64,13 +64,28 @@ run-capped 6G .venv/bin/python -B -m pipeline.v3.lines all \
 - **Chaining:** `lattice.chain` transfers only an adjacent row offset for a supported chain, checks count/extent, and snaps to local edge evidence. An unsnapped link cannot propagate. Independent extrapolated review hypotheses are labeled separately and never propagate. Check both confidence views before using either finish.
 - **Reference retention:** County capture is in memory. Pattern judge cards are temporary; only structured votes and capture metadata are written to the output.
 
-## Placement-only review (RE-041)
+## Placement-only review (RE-042)
 
 ```bash
 python -m pipeline.v3.lines placement-v2 --image photo.jpg --lot lot.png --cars body.png --keep keep.png --color-map colors.png --pattern pattern.json --camera camera.json --out /private/site/placement
 ```
 
-- Use one native photo coordinate system. Binary masks (`>127`) are native resolution; the registered color map may be lower-resolution. Color labels are RGB yellow for building/unknown and cyan/blue/green for concrete/street/grass exclusion.
-- Supply ordered overhead boundary segments in metric feet (`rows[].lines_ft` and `stall_count`). `--graph layout_graph.json` optionally supplies verified row vectors, double-row links and typed hatch/divider geometry in place of the raw pattern inventory. A complete survey is not inferred from missing vectors.
-- The camera JSON requires `photo_to_feet`; `focal_px`, `principal_px`, `pitch_deg`, `roll_deg`, `height_m` and `xmp` enable physical camera starts. `--dusk` accepts an already-aligned native exposure for the pixel-max comparator. `--tree-line` is an optional image-center row for the horizon check.
-- Outputs are `placement.json`, `row_ledger.json`, `zone_ledger.json`, `experiments.json`, and review JPEGs. Green rows have at least three own paint ridges; blue is carried evidence; light blue marks unextrapolated ends when the held-out-end test supports the guard. Red geometry is withheld from line drawing. The original camera file is not altered.
+- Use a common native photo frame. Masks are binary (nonzero = on). The color map may be lower resolution at the same aspect and framing: RE-035 class indices 0–6 or palette colors. Yellow building pixels clip the output; the lot mask clips every stroke, including antialiasing.
+- Derived `pattern.json` supplies ordered metric `rows[].lines_ft`, `id`, `start_ft`, `end_ft`, and `elements` (including optional `divider`/`hatch_outline` geometries in `feet`). Set `rows[].pair` for double rows; `_n`/`_s` IDs with a shared stem also pair. An optional `--graph` supplies reviewed zone-to-row associations and outlines; otherwise nearest finite stall row is used.
+- `camera.json` requires `photo_to_feet`, `focal_px`, `principal_px`, `pitch_deg`, `roll_deg`, and `height_m`. `--extra-paint aligned.jpg` uses a second exposure only as paint evidence. `--views views.json` optionally provides a mapping of crop names to native `[left,top,right,bottom]` rectangles.
+- Full-circle rotation and ±8% scale seed the Fable photo-space camera/relief refinement, rigid pair-with-zones fit, per-line readings, and independent zone/stripe fits. Green is own paint; blue is carried; light blue is the rigid row position beyond measurements; dashed red is an unconfirmed review hypothesis. `placement.json` and the ledgers distinguish candidate coordinates from visible fragments. `experiments.json` records which refinements passed. `--benchmark` also saves an unmodified port baseline.
+
+### Input preparation
+
+Add `--make-inputs`; supply existing reviewed inputs to keep them, or omit supported inputs to build them in `out/inputs/`:
+
+| Input | Producer |
+|---|---|
+| Camera | `pipeline/v3/lines/camera.py::lock`; omit `--camera` and pass `--original`, `--sensor-width-mm`, and `--stall-step-ft`. It tries native `layout.discover`/`row_tracks`, or accepts `--camera-rows indexed.json` with ordered `indices` and `lines_px` for each row. |
+| Lot | `pipeline/v3/outline/lot_outline_lines.py` (RE-035 offline line candidate) when `--lot` is omitted; RE-036's reviewed outline can be passed directly. |
+| Color map | RE-035 outline semantic-map stage; this command consumes the saved map. |
+| Car/body mask | `pipeline/v3/lane1/models.py` local tiled COCO segmentation; omit `--cars` and pass `--detector-weights /local/yolo11m-seg.pt` (already installed). |
+| Keep mask | Existing lane mask/fixture review; supply the native registered union. |
+| Overhead pattern | RE-038 `pipeline/v3/lines/pattern.py::analyze` via the upstream overhead reader, which needs an overhead source. Supply only its derived metric JSON here. |
+
+**Still not general:** This command does not generate a semantic color map or run the RE-036 vision judge, decide permanent-object keep masks, or acquire/read overhead imagery. Reviewed vectors, reliable zone associations, EXIF intrinsics/physical stall step, and correct camera row indices are property inputs. Camera lock needs at least two independently indexed paint rows with at least three strokes each; automatic discovery can miss them or mistake gaps. Use reviewed rows or a saved camera lock when that happens. Inspect the generated lot candidate before relying on its boundary. No Fraser paths are embedded in the command.

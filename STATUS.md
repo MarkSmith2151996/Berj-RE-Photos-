@@ -67,7 +67,7 @@
 - `pipeline/v3/judge/`: reusable sector vote engine, outline preset, standalone CLI, guarded Codex backend, native repaint redo, and review sheets. See its `TOOLS.md`.
 - `pipeline/v3/lines/`: per-photo paint wipe, public county / Google Chrome capture, metric `templates.py`, `landmarks.py` pairing and registration, `template_fit.py` placement, `run_templates.py` orchestration, alpha renderer and paired pattern judge. See `pipeline/v3/lines/TOOLS.md`.
 - `pipeline/v3/lines/{camera,lattice,photo_first,photo_first_judge}.py`: fixed-intrinsics camera lock, bird’s-eye warp, discrete stall identity, short anchored chains, confidence overlays and top-down pattern ballots.
-- `pipeline/v3/lines/placement_v2/`: full-circle ridge registration, rigid double-row fitting, holdout tests, stripe evidence and review-only export.
+- `pipeline/v3/lines/placement_v2/`: Fable round-2 photo-space placement, full-circle registration, offline input preparation, and visibility-clipped review overlays.
 - `pipeline/v3/correct/`: standalone native Fraser correction CLI, frozen local checks, rollback ledger, blind retouch-tile review, and PNG/PSD delivery.
 - `pipeline/v3/yardstick/` and `pipeline/v3/remover/`: standalone offline Fraser fake-hole scoring, visible-stub row fit, center-row compositing and comparison packaging.
 - `pipeline/v3/bakeoff/`: standalone Fraser method replay, frozen judging, and private comparison packaging. See its README for prerequisites and phase commands.
@@ -103,6 +103,7 @@
 
 ## Last 10 Changes
 
+- RE-042: ported Fable's round-2 placement engine. See private `RE-042/report.md` for reproduction, change gates, and input limitations.
 - RE-041: rebuilt round-2 placement from the documented method, added the placement-only CLI, and delivered Fraser placement diagnostics. See private `RE-041/report.md` for the benchmark gap and review holds.
 - RE-040: added the photo-first camera and lattice route, with private Fraser confidence overlays and a ledger for clipped or ambiguous geometry. See private `RE-040/report.md`.
 - RE-039: reference-backed lines default to whole templates, county-first capture, named landmark/paint observations and an explicit skip ledger. Fraser remains review-only; see private `RE-039/report.md`.
@@ -113,7 +114,6 @@
 - RE-034: Fraser review candidate on frozen RE-033 with a traced pavement boundary, local clear patches, source ground-feature replay, and inspector v3. See the private report for open visual and exact-containment gates.
 - RE-033: ranked L2 defects and rendered ten localized repair layers. Exam reached 7/10 in the top 20 and 9/10 among serious flags. Exact containment and signs passed; residual fragments and other serious flags hold the image for review.
 - RE-032: added native defect inspection, answer-key scoring, and reversible Fraser repair. The L2 exam reached 9/10 regions; D4 and false-flag volume remain open.
-- RE-030: four native Fraser review builds and verified grouped PSD delivered; containment and open-lot LISTING fidelity passed. Native vehicle, paint, fixture and seam defects still block publication. See private `RE-030/report.md`.
 
 ## Earlier Changes
 

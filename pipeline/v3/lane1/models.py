@@ -18,7 +18,7 @@ NAMES = ['pedestrian', 'people', 'bicycle', 'car', 'van', 'truck', 'tricycle',
          'awning-tricycle', 'bus', 'motor', 'others']
 
 
-def detector(frame, kind, support):
+def detector(frame, kind, support, *, weights=None, vehicle_masks=False):
     from ultralytics import YOLO
     started = time.monotonic()
     if kind == 'visdrone':
@@ -34,7 +34,7 @@ def detector(frame, kind, support):
         model.model.names = dict(enumerate(NAMES))
         model.model.args = {'task': 'detect'}
     else:
-        model = YOLO(str(Path(__file__).resolve().parents[3]/'.deps/yolo11m-seg.pt'))
+        model = YOLO(str(weights or Path(__file__).resolve().parents[3]/'.deps/yolo11m-seg.pt'))
     load_seconds = time.monotonic()-started
     rows, times = [], []
     h, w = frame.shape[:2]
@@ -48,17 +48,22 @@ def detector(frame, kind, support):
             if not support[y:y+ch,x:x+cw].any():
                 continue
             t = time.monotonic()
+            classes = [1,2,3,5,7] if vehicle_masks else [0] if kind == 'coco' else None
             result = model.predict(crop, imgsz=size, device='cpu', conf=.20,
-                                   classes=[0] if kind == 'coco' else None, verbose=False)[0]
-            for box in result.boxes.data.cpu().tolist():
+                                   classes=classes, retina_masks=vehicle_masks, verbose=False)[0]
+            polygons = result.masks.xy if vehicle_masks and result.masks is not None else []
+            for i, box in enumerate(result.boxes.data.cpu().tolist()):
                 a,b,c,d,conf,cls = box
                 edge = min(a if x else size, b if y else size,
                            cw-c if x+cw<w else size, ch-d if y+ch<h else size)
                 name = model.names[int(cls)]
                 if name in ('pedestrian','people'):
                     name = 'person'
-                rows.append(dict(bbox=[round(v) for v in (a+x,b+y,c+x,d+y)],
-                                 conf=conf, edge=edge, source=kind, **{'class': name}))
+                row = dict(bbox=[round(v) for v in (a+x,b+y,c+x,d+y)],
+                           conf=conf, edge=edge, source=kind, **{'class': name})
+                if i < len(polygons) and len(polygons[i]) >= 3:
+                    row['polygon'] = np.rint(polygons[i]+[x,y]).astype(int).tolist()
+                rows.append(row)
             times.append({'tile':[x,y,x+cw,y+ch], 'seconds':time.monotonic()-t})
     return {'rows':rows,'tiles':times,'load_seconds':load_seconds}
 

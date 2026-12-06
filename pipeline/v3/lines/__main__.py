@@ -7,8 +7,6 @@ import cv2 as cv
 
 from .photo import Photo, decode, dump
 from .wipe import paint_wipe
-from .layout import build_layout
-from .render import render_lines
 
 
 def judge_lines(photo, workers=4, limit=0):
@@ -35,6 +33,16 @@ def register_camera(photo):
         occ=photo.get_mask(photo.occlusion,lot.shape)
         rows=row_tracks(discover(src,allowed&~occ) if visible is None else visible)
     photo_registration(photo,src,allowed,rows)
+
+
+def build_layout(photo):
+    from .layout import build_layout as build
+    return build(photo)
+
+
+def render_lines(photo):
+    from .render import render_lines as render
+    return render(photo)
 
 
 STAGES={'wipe':paint_wipe,'layout':build_layout,'registration':register_camera,'render':render_lines}
