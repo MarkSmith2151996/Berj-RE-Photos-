@@ -206,3 +206,21 @@ def test_one_line_reading_blue_in_a_row_of_another_colour_takes_the_rows_colour(
     sc.marks = row + pair; sc.index(); sc.colours()
     assert row[5]['color_measured'] == 'yellow' and row[0]['color_measured'] == 'white', 'the lone blue follows the row; a measured white in a mixed row stays'
     assert [m['color_measured'] for m in pair[3:]] == ['blue', 'blue'], 'two blue lines are an accessible stall and stay blue'
+
+
+def test_unpainted_curb_edges_survive_a_rebuild_with_a_new_start_corner_and_direction():
+    # a curb zone: the top edge runs along the curb and is not painted
+    ring = np.array([(100., 100.), (300., 100.), (300., 200.), (100., 200.)])
+    z = dict(kind='wedge', outline=ring, pieces=[dict(outline=ring, stripes=[], painted=[False, True, True, True])])
+    fe = mk.flag_edges(z)
+    assert len(fe) == 4 and sum(not f for _, _, f in fe) == 1
+    # rebuilt outline: slid 3 px, starts at another corner and turns the other way
+    new = np.array([(103., 203.), (303., 203.), (303., 103.), (103., 103.)])
+    fl = mk.carry_flags(fe, new)
+    k = [i for i in range(4) if not fl[i]]
+    assert k == [2], f'only the edge along the curb (303,103)-(103,103) is unpainted, got {fl}'
+    runs = rules.painted_runs(new, fl)
+    assert all(not (abs(r[:, 1] - 103) < 1).all() for r in runs), 'the curb edge is never drawn'
+    z['pieces'] = [dict(outline=new, stripes=[], painted=fl)]
+    assert all(c[0] != 'wedge' or c[2] is False for c in mk.segments(z)), 'drawn as open runs, not a closed ring'
+    assert mk.carry_flags([], new) is None, 'nothing to carry when every edge is painted'

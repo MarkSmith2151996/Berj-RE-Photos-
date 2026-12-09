@@ -219,3 +219,159 @@ def test_passed_only_overlay_leaves_other_regions_blank(tmp_path):
     passed = run.render(site, state, tmp_path / 'passed.jpg', only={'A'})
     assert passed[:320].any() and not passed[620:].any()                     # the region that did not pass stays blank
     assert not run.render(site, state, tmp_path / 'none.jpg', only=set()).any()
+
+
+# ---- RE-058: painted edges, point rebuild flags, free zones, stripe score, lot clip, zone matches ----
+def _mods():
+    from importlib import import_module      # the loop reaches sibling packages, so load it by its full name
+    return import_module('pipeline.v3.lines.loop.run'), import_module('pipeline.v3.lines.loop.place').Placer
+
+
+def _site(paint, lot=None):
+    """A synthetic photo whose only evidence is `paint` (uint8, 255 = paint)."""
+    from types import SimpleNamespace
+    from scipy.ndimage import distance_transform_edt
+    return SimpleNamespace(base=np.zeros(paint.shape + (3,), np.uint8), valid=np.ones(paint.shape, bool), paint=paint > 0,
+                           lot=np.ones(paint.shape, bool) if lot is None else lot, dt=distance_transform_edt(paint == 0).astype(np.float32))
+
+
+def _segments(polylines):
+    return [np.asarray(q)[k:k + 2] for q in polylines for k in range(len(q) - 1)]
+
+
+def _near(seg, p, tol=.3):
+    a, b = seg; t = np.clip((np.asarray(p) - a) @ (b - a) / max((b - a) @ (b - a), 1e-12), 0, 1)
+    return np.linalg.norm(a + t * (b - a) - p) < tol
+
+
+HG = np.array([[8., 0, 100], [0, -8., 300], [0, 0, 1]])      # 8 px per ft, y up
+BOX = [[0, 0], [24, 0], [24, 12], [0, 12]]
+CURB = [dict(painted=True, against=None), dict(painted=False, against='curb'), dict(painted=True), dict(painted=True)]
+
+
+def test_unpainted_zone_edges_are_never_drawn():
+    run, _ = _mods(); from pipeline.v3.lines.finish import marks as mk
+    z = rules.build_zone(dict(id='C', type='curb_zone', outline=px(BOX), edges=CURB, stripe_angle_deg=45, stripe_spacing_px=10), {}, FT)
+    model = dict(rows={}, zones=[z]); prims = rules.primitives(model)
+    outline = [p['pts'] for p in prims if p['cls'] == 'wedge']
+    segs = _segments(outline)
+    assert len(segs) == 3 and not any(_near(s, [24, 6]) for s in segs)          # the curb edge x = 24 is a limit, not a line
+    assert all(any(_near(s, m) for s in segs) for m in ([12, 0], [12, 12], [0, 6]))      # the painted edges are drawn
+    assert max(p['pts'][:, 0].max() for p in prims if p['cls'] == 'stripe') > 23.9      # stripes still fill the whole outline
+    drawn = _segments([q for m in mk.from_state(run.State(model, HG)) for c, q, _ in mk.segments(m) if c == 'wedge'])
+    assert len(drawn) == 3 and not any(_near(s, [8 * 24 + 100, 300 - 8 * 6]) for s in drawn)      # lines.png leaves it out too
+    plain = rules.build_zone(dict(id='C', type='curb_zone', outline=px(BOX)), {}, FT)      # no edges list: every edge, as before
+    assert [p['closed'] for p in rules.primitives(dict(rows={}, zones=[plain])) if p['cls'] == 'wedge'] == [True]
+    # a row wedge: its flags ride on the snapped corners, so they follow the wedge when it slides along the row
+    m = rules.fit_row(make_row(60, 8), FT); k = m['ka']
+    tr = [[10 - k * 18, -18], [10 + k * 18, 18], [10 - k * 18 - 2, 18]]
+    w = rules.build_zone(dict(id='W', type='end_triangle', row='R', end='start', outline=px(tr),
+                              edges=[True, True, dict(painted=False, against='building')]), {'R': m}, FT)
+    assert w['type'] == 'snapped' and [q['painted'] for q in w['params']['verts']].count(False) == 1
+    segs = _segments([p['pts'] for p in rules.primitives(dict(rows={'R': m}, zones=[w])) if p['id'].split('/')[0] == 'W' and p['cls'] == 'wedge'])
+    gone = (np.array(tr[2]) + tr[0]) / 2
+    assert len(segs) == 2 and not any(_near(s, gone, .5) for s in segs)
+    from pipeline.v3.lines.loop import trace      # the tracer is asked for the per-edge list
+    assert '"painted"' in trace.PROMPT.format(W=1, H=1, FT=.25, SV=.5, SVI=2, PW=1, PH=1, PS=.1, CX=0, CY=0, YAW=0, PY='py')
+
+
+def test_trace_note_sends_zone_to_point_rebuild():
+    run, _ = _mods()
+    for note, word in (('outline approximate under parked cars', 'approximate'), ('Hidden by a truck', 'hidden'),
+                       ('corner MASKED by a tree', 'masked'), ('ends interpolated', 'interpolated'), ('partly obscured', 'obscured'),
+                       ('cars cover the curb end', 'cover'), ('unclear where it stops', 'unclear'), ('clear paint', None), ('', None)):
+        assert rules.needs_point_rebuild(dict(note=note)) == word, note
+    m = rules.fit_row(make_row(60, 8), FT); k = m['ka']
+    tr = px([[10 - k * 18, -18], [10 + k * 18, 18], [10 - k * 18, 18]])
+    z = rules.build_zone(dict(id='Z', type='end_triangle', row='R', end='start', outline=tr, note='far corner hidden under a van'), {'R': m}, FT)
+    assert 'undrawn' not in z and z['rebuild'] == 'points' and "'hidden'" in z['rebuild_reason']      # still built: the rebuild is its own tool
+    rep = run.zone_report(z)
+    assert rep['rebuild'] == 'points' and 'hidden' in rep['rebuild_reason']
+    assert 'rebuild' not in rules.build_zone(dict(id='Z', type='end_triangle', row='R', end='start', outline=tr), {'R': m}, FT)
+
+
+def test_curb_zone_with_no_row_gets_corner_snap_and_report():
+    import cv2 as cv
+    run, Placer = _mods()
+    z = rules.build_zone(dict(id='C', type='curb_zone', outline=px(BOX), stripe_angle_deg=45, stripe_spacing_px=10), {}, FT)
+    assert z['type'] == 'free' and z['shape'] == 'curb_zone' and z['params'] and z['iou'] > .99
+    rep = run.zone_report(z)
+    assert rep['type'] == 'curb_zone' and rep['params']['verts'] and rep['iou'] is not None
+    real = [25.5, 13.]                                         # the painted far corner sits 1.5 ft east and 1 ft north of the trace
+    paint = np.zeros((400, 420), np.uint8); P = lambda p: (int(round(8 * p[0] + 100)), int(round(300 - 8 * p[1])))
+    ring = [BOX[0], BOX[1], real, BOX[3]]
+    for a, b in zip(ring, ring[1:] + ring[:1]): cv.line(paint, P(a), P(b), 255, 3)
+    state = run.State(dict(rows={}, zones=[z]), HG)
+    snap = run.snap_corners(Placer(_site(paint)), state, 'C')
+    assert snap and ['free', 'C', 2] in [mv['corner'] for mv in snap['moves']]
+    assert np.linalg.norm(np.asarray(z['ring'])[2] - real) < .5 and np.linalg.norm(np.asarray(z['ring'])[0]) < 1e-9
+    drawn = next(p['pts'] for p in rules.primitives(state.model) if p['id'] == 'C')
+    assert np.linalg.norm(drawn[2] - z['ring'][2]) < 1e-9      # what is drawn is the snapped outline
+
+
+def test_stripe_score_prefers_the_spacing_the_paint_shows():
+    import cv2 as cv
+    run, Placer = _mods()
+    s, hg = 2.5, np.array([[4., 0, 40], [0, -4., 200], [0, 0, 1]])       # 4 px per ft: 5 px paint stripes every 10 px
+    ring = np.array([[0, 0], [30, 0], [30, 12], [0, 12]], float)
+    paint = np.zeros((260, 220), np.uint8); P = lambda x, y: (int(round(4 * x + 40)), int(round(200 - 4 * y)))
+    for j in range(13): cv.line(paint, P(j * s, 0), P(j * s, 12), 255, 5)
+    pl = Placer(_site(paint)); inside = pl.paint_inside(hg, ring)
+    z = dict(id='Z', ring=ring, stripe_dir=np.array([0., 1.]), stripe_origin=np.array([0., 6.]))
+    def best(sp, i):
+        return max(run.stripe_score(pl, hg, rules.stripes(dict(z, stripe_spacing=sp, stripe_phase=ph)), inside)[i]
+                   for ph in np.linspace(0, sp, 40, endpoint=False))
+    old_s, old_wide = best(s, 0), best(1.25 * s, 0)            # share of stripe length on paint
+    new_s, new_wide = best(s, 2), best(1.25 * s, 2)            # F of that and the share of the paint the stripes explain
+    assert old_wide >= old_s - .02                             # the old score cannot tell them apart (or prefers fewer stripes)
+    assert new_s > new_wide + .1                               # the new one picks the spacing the paint shows
+    # the whole tuner: the trace said 1.25 x the real spacing; the old score kept it, the new one finds the paint's
+    zz = rules.build_zone(dict(id='C', type='curb_zone', outline=px(ring), stripe_angle_deg=90, stripe_spacing_px=1.25 * s / .25), {}, FT)
+    state = run.State(dict(rows={}, zones=[zz]), hg)
+    rep = run.tune_stripes(pl, state, zz)
+    assert rep and abs(rep['spacing_ft'] - s) < 1e-6 and rep['recall'] > .9
+    zz['stripe_spacing'] = 2 * s                               # re-tuning after a fixer move sweeps around the trace, not the last value
+    assert abs(run.tune_stripes(pl, state, zz)['spacing_ft'] - s) < 1e-6
+
+
+def test_lot_cut_flags_zones_the_lot_outline_cuts():
+    run, _ = _mods()
+    lot = np.zeros((400, 420), bool); lot[:, :200] = True       # the lot ends at photo x = 200
+    assert run.lot_cut(lot, [[10, 10], [60, 10], [60, 60], [10, 60]]) == 0
+    assert abs(run.lot_cut(lot, [[150, 10], [250, 10], [250, 60], [150, 60]]) - .5) < .02
+    assert run.lot_cut(lot, [[900, 900], [950, 900], [950, 950]]) is None          # out of frame: nothing to say
+    inside = rules.build_zone(dict(id='A', type='curb_zone', outline=px([[0, 0], [10, 0], [10, 10], [0, 10]])), {}, FT)      # px 100-180
+    cut = rules.build_zone(dict(id='B', type='curb_zone', note='end approximate', outline=px([[6, 15], [18, 15], [18, 25], [6, 25]])), {}, FT)      # px 148-244
+    small = rules.build_zone(dict(id='S', type='curb_zone', outline=px([[0, 30], [11, 30], [11, 40], [0, 40]])), {}, FT)      # px 100-188
+    state = run.State(dict(rows={}, zones=[inside, cut, small]), HG)
+    state.delta['S'] = np.array([[1, 0, 3.], [0, 1, 0], [0, 0, 1.]])              # its group fit pushes it 24 px: 13 of 89 columns past the edge
+    assert .1 < run.lot_cut(lot, rules._ft(HG @ state.delta['S'], small['ring'])) < .2
+    flagged = run.flag_lot_clips(lot, state)
+    assert set(flagged) == {'B'} and abs(cut['lot_clip'] - 45 / 97) < .02
+    assert cut['rebuild'] == 'points' and 'lot outline cuts' in cut['rebuild_reason'] and 'approximate' in cut['rebuild_reason']
+    assert 'lot_clip' not in small and 'rebuild' not in small and 'rebuild' not in inside     # under 20%: as before
+    assert run.zone_report(cut)['lot_clip'] == cut['lot_clip']
+    state.delta['B'] = np.array([[1, 0, -10.], [0, 1, 0], [0, 0, 1.]])           # moved back inside: the lot flag goes, the note stays
+    run.flag_lot_clips(lot, state)
+    assert 'lot_clip' not in cut and cut['rebuild_reason'] == "trace note says 'approximate'"
+
+
+def test_zone_with_no_matched_point_gets_its_own_local_fit():
+    import cv2 as cv
+    run, Placer = _mods()
+    z = rules.build_zone(dict(id='C', type='curb_zone', outline=px(BOX), stripe_angle_deg=45, stripe_spacing_px=12), {}, FT)
+    paint = np.zeros((400, 420), np.uint8); shift = np.array([2., -1.5])          # the painted zone sits 2 ft east, 1.5 ft south
+    P = lambda p: (int(round(8 * (p[0] + shift[0]) + 100)), int(round(300 - 8 * (p[1] + shift[1]))))
+    for a, b in zip(BOX, BOX[1:] + BOX[:1]): cv.line(paint, P(a), P(b), 255, 3)
+    pl = Placer(_site(paint))
+    state = run.State(dict(rows={}, zones=[z]), HG)
+    far = run.zone_fits(pl, state, np.array([[90., 6.]]), ['pole 66 ft away'])
+    assert 'local_fit' in far['C'] and far['C']['local_fit']['applied']
+    assert np.linalg.norm(state.delta['C'][:2, 2] - shift) < .51
+    assert z['match'] == far['C']
+    near = run.zone_fits(pl, run.State(dict(rows={}, zones=[z]), HG), np.array([[50., 6.]]), ['pole 26 ft away'])
+    assert near['C'] == dict(anchors=1, names=['pole 26 ft away'])
+    m = rules.fit_row(make_row(60, 8), FT); k = m['ka']                          # a wedge tied to a row moves with its row
+    w = rules.build_zone(dict(id='W', type='end_triangle', row='R', end='start', outline=px([[10 - k * 18, -18], [10 + k * 18, 18], [10 - k * 18, 18]])), {'R': m}, FT)
+    tied = run.zone_fits(pl, run.State(dict(rows={'R': m}, zones=[w]), HG), np.zeros((0, 2)), [])
+    assert tied['W']['local_fit']['group'] == 'R' and not tied['W']['local_fit']['applied']

@@ -89,6 +89,21 @@ class Placer:
         d = cv.distanceTransform(255 - drawn, cv.DIST_L2, 3)
         return float((d[paint] <= 1.5 * self.tol).mean()), int(paint.sum())
 
+    def paint_inside(self, hmat, ring, band=1.5, cap=20000):
+        """Photo pixels (x, y) of visible paint inside a ground polygon, `band` * tol px clear of its outline.
+
+        The band leaves out the outline's own paint, so what is left is what the zone's stripes must explain.
+        """
+        q = tf(hmat, ring); none = np.zeros((0, 2), int)
+        if len(q) < 3 or not np.isfinite(q).all() or np.abs(q).max() > 1e6: return none
+        lo = np.maximum(np.floor(q.min(axis=0)).astype(int), 0); hi = np.minimum(np.ceil(q.max(axis=0)).astype(int) + 1, [self.w, self.h])
+        if (hi - lo).min() < 3: return none
+        r = np.rint(q - lo).astype(np.int32); mask = np.zeros((hi[1] - lo[1], hi[0] - lo[0]), np.uint8)
+        cv.fillPoly(mask, [r], 1); cv.polylines(mask, [r], True, 0, max(1, int(round(2 * band * self.tol))))
+        ys, xs = np.nonzero((mask > 0) & self.site.paint[lo[1]:hi[1], lo[0]:hi[0]] & self.site.valid[lo[1]:hi[1], lo[0]:hi[0]])
+        p = np.c_[xs + lo[0], ys + lo[1]]
+        return p[::int(np.ceil(len(p) / cap))] if len(p) > cap else p
+
     # ---- photo-wide fit ---------------------------------------------------
     def seed(self, matches_ft, matches_px, cam):
         """Similarity seeds (both orientations) from tracer matches, by exhaustive pair consensus."""

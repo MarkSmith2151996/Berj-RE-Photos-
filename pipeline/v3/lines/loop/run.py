@@ -12,7 +12,7 @@ from pathlib import Path
 
 import cv2 as cv
 import numpy as np
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Point, Polygon
 
 from . import rules
 from .judge import Judge, card, draw, region_box
@@ -49,7 +49,7 @@ class State:
         out = {}
         for p in rules.primitives(self.model, self.drop):
             d = self.delta.get(p['group'])
-            out.setdefault(p['group'], []).append(p if d is None else dict(p, pts=tf(d, p['pts'])))
+            out.setdefault(p['group'], []).append(p if d is None else dict(p, pts=tf(d, p['pts']), **({'ring': tf(d, p['ring'])} if 'ring' in p else {})))
         return out
 
     def row_axis(self, g):
@@ -96,8 +96,8 @@ def numeric(placer, state, members, groups, min_share):
     polys = []
     for g in members:
         for p in groups.get(g, []):
-            if p['cls'] == 'wedge':
-                try: polys.append((p['id'], Polygon(p['pts']).buffer(0)))
+            if p['cls'] == 'wedge' and (p['closed'] or 'ring' in p):      # a zone drawn as painted runs keeps its ring on the first run
+                try: polys.append((p['id'], Polygon(p.get('ring', p['pts'])).buffer(0)))
                 except Exception: pass
     overlaps = [(a, b) for i, (a, pa) in enumerate(polys) for b, pb in polys[i + 1:] if pa.intersection(pb).area > 4.]
     ok = (share is None or share >= min_share) and not loose and not overlaps
@@ -113,7 +113,7 @@ def plant(state, members, groups, kind):
     if kind == 'half_stall_shift' and row:
         m = state.model['rows'][row]; d = m['u'] * m['pitch'] * .5
         return [dict(p, pts=p['pts'] + d) if p['group'] == row else p for p in prims]
-    wedges = [p for p in prims if p['cls'] == 'wedge' and len(p['pts']) >= 3]
+    wedges = [p for p in prims if p['cls'] == 'wedge' and p['closed'] and len(p['pts']) >= 3]
     if kind == 'missing_wedge_edge' and wedges:
         w = max(wedges, key=lambda p: Polygon(p['pts']).area)
         r = np.asarray(w['pts']); e = np.linalg.norm(np.roll(r, -1, axis=0) - r, axis=1); k = int(np.argmax(e))
@@ -258,20 +258,26 @@ def snap_corners(placer, state, g, radius=8., accept=.7, gain=.15):
     the edges that leave it (the two wedge edges, and the stall line or divider that ends there).
     A corner that is a row node moves the node, so the stall line and divider end move with it; a
     free corner moves alone. Nothing moves without clear paint support (a blank beats a wrong line).
+    `g` may also be a free zone (type 'free', no row): its corners move the same way, in overhead feet.
+    Only painted edges count: an edge that follows a curb, pad or building has no paint to find.
     """
-    m = state.model['rows'][g]; d = state.delta.get(g); hm = state.hg if d is None else state.hg @ d
+    row = state.model['rows'].get(g); m = row or rules.FRAME
+    d = state.delta.get(g); hm = state.hg if d is None else state.hg @ d
     inv = np.linalg.inv(hm); tol = placer.tol; reach = radius * tol
-    targets = {}
+    targets = {}; free = []
     for z in state.model['zones']:
-        if z.get('row') != g or z.get('params') is None or 'undrawn' in z or z['id'] in state.drop or z['type'] != 'snapped': continue
+        if z.get('params') is None or 'undrawn' in z or z['id'] in state.drop: continue
+        if not (z.get('row') == g and z['type'] == 'snapped' if row else z['id'] == g and z['type'] == 'free'): continue
         verts = z['params']['verts']; ring = rules.snapped_ring(m, verts)
         if ring is None: continue
+        if not row: free.append(z)
         for k, q in enumerate(verts):
             key = ('node', q['i'], q['s']) if q['kind'] == 'node' else ('free', z['id'], k) if q['kind'] == 'free' and not q.get('arc') else None      # points along a fitted arc are not corners
             if key is None: continue
             t = targets.setdefault(key, dict(at=np.asarray(ring[k], float), rays=[], q=q))
-            t['rays'] += [ring[k - 1], ring[(k + 1) % len(ring)]]
-    lo, hi = rules.span(m)
+            if verts[k - 1].get('painted', True): t['rays'].append(ring[k - 1])          # edge k-1 ends here
+            if q.get('painted', True): t['rays'].append(ring[(k + 1) % len(ring)])        # edge k leaves here
+    lo, hi = rules.span(m) if row else (0, -1)
     for key, t in targets.items():
         if key[0] != 'node': continue
         i, s = key[1], key[2]
@@ -331,24 +337,49 @@ def snap_corners(placer, state, g, radius=8., accept=.7, gain=.15):
         else:
             t['q']['uv'] = [float(uv[0]), float(uv[1])]
         after.append(best[0]); moved.append(dict(corner=list(key), px=round(float(np.linalg.norm(best[1] - p0)), 1), paint=[round(base, 2), round(best[0], 2)]))
+    for z in free:      # a free zone's ring is its vertices: keep the copy other readers use (marks) in step
+        z['ring'] = rules.snapped_ring(m, z['params']['verts'])
     if not before: return None
     return dict(corners=len(before), moved=len(moved), paint_before=round(float(np.mean(before)), 3), paint_after=round(float(np.mean(after)), 3), moves=moved)
 
 
+def stripe_score(placer, hm, segs, paint):
+    """(precision, recall, F, visible samples) of stripe segments (feet) against the photo.
+
+    Precision is the share of visible stripe samples on paint; recall the share of the zone's own
+    painted pixels (`paint`: photo px inside its outline, `Placer.paint_inside`) within tolerance of a
+    stripe. The F-score ranks: stripes that leave painted stripes unexplained lose, so fewer stripes no
+    longer win where the photo shows more. Under 30 painted pixels recall is None and precision ranks.
+    """
+    pts, _ = sample([dict(cls='stripe', pts=sg, closed=False) for sg in segs], .5, ('stripe',))
+    on, n = placer.on_paint(hm, pts)
+    if len(paint) < 30: return on, None, on, n
+    lo = paint.min(axis=0) - 1; size = paint.max(axis=0) - lo + 2
+    near = np.zeros((size[1], size[0]), np.uint8); w = 2 * int(round(placer.tol)) + 1
+    for sg in segs:
+        q = tf(hm, sg)
+        if np.isfinite(q).all() and np.abs(q).max() < 1e6: cv.polylines(near, [np.rint(q - lo).astype(np.int32)], False, 1, w)
+    rec = float(near[paint[:, 1] - lo[1], paint[:, 0] - lo[0]].mean())
+    return on, rec, (2 * on * rec / (on + rec) if on + rec > 0 else 0.), n
+
+
 def tune_stripes(placer, state, z):
-    """Angle, spacing and phase of one wedge's stripes from the photo; kept only with visible support."""
+    """Angle, spacing and phase of one zone's stripes from the photo; kept only with visible support.
+
+    Candidates are ranked by how much of the zone's visible paint they explain both ways (`stripe_score`),
+    not by the share of stripe length on paint alone, which rewarded fewer stripes.
+    """
     if 'undrawn' in z or z.get('stripes') is False or z['id'] in state.drop: return None
     g = z.get('row') or z['id']
-    def ring_now():
-        if z.get('params') is not None and z.get('row') in state.model['rows']:
-            m = state.model['rows'][z['row']]; ring, _ = rules.construct(m, z['type'], z['params'])
-            return None if ring is None else rules.pt(m, ring)
-        return z.get('ring')
-    ring = ring_now()
+    ring = rules.zone_ring(state.model, z)[0]
     if ring is None: return None
     d = state.delta.get(g); hm = state.hg if d is None else state.hg @ d
-    base_dir = z.get('stripe_dir'); sp0 = z.get('stripe_spacing') or 2.5
+    # the sweep is centred on the traced angle and spacing, not on the last tuned ones: re-tuning after each fixer
+    # move would otherwise walk the spacing by x1.25 (or the angle by 8 degrees) per round
+    tr = z.get('stripe_traced') or {}
+    base_dir = tr['dir'] if tr.get('dir') is not None else z.get('stripe_dir'); sp0 = tr.get('spacing') or z.get('stripe_spacing') or 2.5
     if base_dir is None: return None
+    paint = placer.paint_inside(hm, ring)
     a0 = float(np.arctan2(base_dir[1], base_dir[0])); best = None
     for da in np.radians([-8, -4, 0, 4, 8]):
         for fs in (.8, .9, 1., 1.1, 1.25):
@@ -356,15 +387,94 @@ def tune_stripes(placer, state, z):
                 zz = dict(z, ring=ring, stripe_dir=np.array([np.cos(a0 + da), np.sin(a0 + da)]), stripe_spacing=sp0 * fs, stripe_phase=ph * sp0 * fs)
                 segs = rules.stripes(zz)
                 if not segs: continue
-                pts, _ = sample([dict(cls='stripe', pts=sg, closed=False) for sg in segs], .5, ('stripe',))
-                on, n = placer.on_paint(hm, pts)
+                on, rec, f, n = stripe_score(placer, hm, segs, paint)
                 if n < 20: continue
-                rank = on - .01 * (abs(da) > 0) - .01 * (fs != 1.)
-                if best is None or rank > best[0]: best = (rank, on, n, zz)
+                rank = f - .01 * (abs(da) > 0) - .01 * (fs != 1.)
+                if best is None or rank > best[0]: best = (rank, on, n, zz, rec, f, len(segs))
     if best is None or best[1] < .35: return None
     zz = best[3]
     z['stripe_dir'], z['stripe_spacing'], z['stripe_phase'] = zz['stripe_dir'], zz['stripe_spacing'], zz['stripe_phase']
-    return dict(on_paint=round(best[1], 3), visible=best[2], spacing_ft=round(zz['stripe_spacing'], 2))
+    return dict(on_paint=round(best[1], 3), recall=None if best[4] is None else round(best[4], 3), f=round(best[5], 3),
+                visible=best[2], paint_px=int(len(paint)), spacing_ft=round(zz['stripe_spacing'], 2), stripes=best[6])
+
+
+ZONE_ANCHOR_FT = 40.        # a zone with a matched ground point this close is pinned by it; any other zone gets its own local fit
+LOCAL_FIT_FT, LOCAL_FIT_STEP = 4., .5      # the local fit: shifts up to 4 ft each way in half-foot steps
+LOT_CLIP = .2               # a zone that would lose more than this share of its area to the lot outline goes to the point rebuild
+
+
+def local_fit(placer, state, z, reach=LOCAL_FIT_FT, step=LOCAL_FIT_STEP, gain=.05, groups=None):
+    """Shift search of one zone's drawn lines (outline and stripes) against photo paint.
+
+    Applied only to a zone that is its own group; a zone tied to a row moves with its row (the row's own
+    fit and corner snap), so for it the search is reported, not applied.
+    """
+    g = z.get('row') or z['id']; rep = dict(group=g, applied=False)
+    prims = [p for p in (groups or state.groups()).get(g, []) if p['id'] == z['id'] or p['id'].startswith(z['id'] + '/')]
+    pts, _ = sample(prims, .5, ('wedge', 'stripe', 'mark'))
+    if len(pts) < 10: return dict(rep, reason='nothing drawn to fit')
+    base, n = placer.on_paint(state.hg, pts)
+    if n < 20: return dict(rep, visible=n, reason='too little visible pavement to fit')
+    grid = np.arange(-reach, reach + 1e-6, step); off = np.array([[x, y] for x in grid for y in grid if x * x + y * y <= reach * reach])
+    off = off[np.argsort(np.linalg.norm(off, axis=1), kind='stable')]
+    best = (base, base, np.zeros(2))
+    for o in off[1:]:
+        on, nv = placer.on_paint(state.hg, pts + o)
+        if nv < max(20, .7 * n): continue          # a shift off the visible pavement proves nothing
+        rank = on - .02 * np.linalg.norm(o) / reach
+        if rank > best[0] + 1e-9: best = (rank, on, o)
+    rep.update(on_paint=[round(base, 3), round(best[1], 3)], shift_ft=[round(float(v), 2) for v in best[2]], visible=n)
+    if best[1] < .35 or best[1] - base < gain: return dict(rep, reason='no clearly better position on the photo paint')
+    if g != z['id']: return dict(rep, reason=f'tied to row {g}: it moves with its row, the shift is reported only')
+    t = np.eye(3); t[:2, 2] = best[2]; state.delta[g] = t @ state.delta.get(g, np.eye(3))
+    return dict(rep, applied=True)
+
+
+def zone_fits(placer, state, anchors_ft, names, radius=ZONE_ANCHOR_FT):
+    """Every drawn zone is pinned by a matched ground point within `radius` ft or gets its own local fit.
+
+    Sets `match` on each zone ({'anchors': n, 'names': [...]} or {'local_fit': {...}}) and returns them by id.
+    """
+    out = {}; groups = state.groups()      # a local fit moves only its own zone's group, so one drawing serves them all
+    for z in state.model['zones']:
+        if 'undrawn' in z or z['id'] in state.drop or (z.get('row') or z['id']) in state.drop: continue
+        ring = z['path'] if 'path' in z else rules.zone_ring(state.model, z)[0]
+        if ring is None or len(ring) < 2: continue
+        ring = np.asarray(ring, float); line = LineString(np.r_[ring, ring[:1]] if 'path' not in z else ring)
+        near = [n for n, a in zip(names, anchors_ft) if line.distance(Point(a)) <= radius]
+        z['match'] = dict(anchors=len(near), names=near[:8]) if near else dict(local_fit=local_fit(placer, state, z, groups=groups))
+        out[z['id']] = z['match']
+    return out
+
+
+def lot_cut(lot, ring_px):
+    """Share of a photo polygon's in-frame area that lies outside the lot mask; None when under 50 px of it is in frame."""
+    q = np.asarray(ring_px, float).reshape(-1, 2); h, w = lot.shape[:2]
+    if len(q) < 3 or not np.isfinite(q).all() or np.abs(q).max() > 1e6: return None
+    lo = np.maximum(np.floor(q.min(axis=0)).astype(int), 0); hi = np.minimum(np.ceil(q.max(axis=0)).astype(int) + 1, [w, h])
+    if (hi - lo).min() < 2: return None
+    mask = np.zeros((hi[1] - lo[1], hi[0] - lo[0]), np.uint8); cv.fillPoly(mask, [np.rint(q - lo).astype(np.int32)], 1)
+    if mask.sum() < 50: return None
+    return float(1 - lot[lo[1]:hi[1], lo[0]:hi[0]][mask > 0].mean())
+
+
+def flag_lot_clips(lot, state, limit=LOT_CLIP):
+    """Zones the lot outline would cut by more than `limit` of their area: `lot_clip` set and sent to the point rebuild.
+
+    The drawing still stops at the lot outline; the cut is reported instead of silent. Below the limit nothing changes.
+    """
+    out = {}
+    for z in state.model['zones']:
+        g = z.get('row') or z['id']
+        if 'undrawn' in z or 'path' in z or z['id'] in state.drop or g in state.drop: continue
+        ring = rules.zone_ring(state.model, z)[0]
+        cut = None if ring is None else lot_cut(lot, tf(state.hg @ state.delta.get(g, np.eye(3)), ring))
+        if cut is not None and cut > limit:
+            z['lot_clip'] = round(cut, 3); out[z['id']] = z['lot_clip']
+            rules.flag_rebuild(z, f'lot outline cuts {cut:.0%}', replace='lot outline cuts')
+        else:
+            z.pop('lot_clip', None); rules.flag_rebuild(z, replace='lot outline cuts')
+    return out
 
 
 # ---- main --------------------------------------------------------------------
@@ -392,7 +502,7 @@ def fit(site, trace, placer, out, log):
                             f"{int(inl.sum())}/{len(good)} matches, match px {f['match_px']}")
     best = max(fits, key=lambda f: (round(f['on_paint'], 3), len(f['inliers'])))
     state = State(model, best['h'])
-    anchors_ft = mft[best['inlier_mask']]; anchors_px = mpx[best['inlier_mask']]
+    anchors_ft = mft[best['inlier_mask']]; anchors_px = mpx[best['inlier_mask']]; anchor_names = list(best['inliers'])
     report = dict(orientation=[dict(mirror=f['mirror'], on_paint=f['on_paint'], visible=f['visible'], inliers=f['inliers'],
                                     match_px=f['match_px'], scale=f['scale'], delta=f['delta']) for f in fits],
                   chosen_mirror=best['mirror'], camera=best['cam'], sim=best['sim'], ground_to_photo=best['h'],
@@ -426,7 +536,7 @@ def fit(site, trace, placer, out, log):
             if ok:
                 dropped = [n for n, k in zip(best['inliers'], keep) if not k]
                 if dropped: log(f'  matched points set aside (off the pavement plane or misread): {dropped}')
-                anchors_ft, anchors_px = anchors_ft[keep], anchors_px[keep]
+                anchors_ft, anchors_px = anchors_ft[keep], anchors_px[keep]; anchor_names = [n for n, k in zip(anchor_names, keep) if k]
                 state.hg, quality = hm, q2
                 fit_rows()
     # 2. the photo's own paint: pair drawn lines with painted lines, re-solve the map, refit rows
@@ -451,21 +561,30 @@ def fit(site, trace, placer, out, log):
     for g in list(model['rows']):
         rep = tune_row(placer, state, g)
         if rep: report['rows'][g]['tuned'] = rep
-    # 4. wedge corners go to the painted corners; shared stall-line and divider ends move with them
-    report['corners'] = {g: r for g in list(model['rows']) if (r := snap_corners(placer, state, g))}
-    tried = sum(r['corners'] for r in report['corners'].values()); moved = sum(r['moved'] for r in report['corners'].values())
-    log(f'corner snap: {moved} of {tried} visible wedge corners moved to a painted corner')
-    # 5. stripes inside each wedge: one angle, one spacing, phase set on the photo's own stripes
-    report['stripes'] = {z['id']: r for z in model['zones'] if (r := tune_stripes(placer, state, z))}
-    report.update(camera=cam, sim=m, ground_to_photo=state.hg)
-    # marks and zones with too little paint of their own follow the nearest fitted row
+    # marks and zones with too little paint of their own follow the nearest fitted row (before their corners and
+    # stripes are tuned, so those are found on the map they are drawn with)
     groups = state.groups(); rows_fit = [g for g in groups if g in model['rows']]
     cent = {g: np.vstack([p['pts'] for p in ps]).mean(axis=0) for g, ps in groups.items()}
     for g in groups:
         if g in model['rows'] or g in state.delta or not rows_fit: continue
         near = min(rows_fit, key=lambda r: np.linalg.norm(cent[r] - cent[g]))
         if near in state.delta and np.linalg.norm(cent[near] - cent[g]) < 150:
-            state.delta[g] = state.delta[near].copy(); report['rows'][g]['follows'] = near
+            state.delta[g] = state.delta[near].copy(); report['rows'].setdefault(g, {})['follows'] = near
+    # every zone: a matched ground point nearby, or its own local fit on the photo paint
+    report['zones'] = zone_fits(placer, state, anchors_ft, anchor_names)
+    own = [k for k, v in report['zones'].items() if 'local_fit' in v]
+    log(f"zones: {len(report['zones']) - len(own)} pinned by a matched point within {ZONE_ANCHOR_FT:.0f} ft, {len(own)} on a local fit "
+        f"({sum(report['zones'][k]['local_fit'].get('applied', False) for k in own)} moved)")
+    # 4. wedge corners go to the painted corners; shared stall-line and divider ends move with them; free zones' corners too
+    free = [z['id'] for z in model['zones'] if z.get('type') == 'free']
+    report['corners'] = {g: r for g in list(model['rows']) + free if (r := snap_corners(placer, state, g))}
+    tried = sum(r['corners'] for r in report['corners'].values()); moved = sum(r['moved'] for r in report['corners'].values())
+    log(f'corner snap: {moved} of {tried} visible wedge corners moved to a painted corner')
+    # 5. stripes inside each wedge: one angle, one spacing, phase set on the photo's own stripes
+    report['stripes'] = {z['id']: r for z in model['zones'] if (r := tune_stripes(placer, state, z))}
+    report.update(camera=cam, sim=m, ground_to_photo=state.hg)
+    report['lot_clip'] = flag_lot_clips(site.lot, state)
+    if report['lot_clip']: log(f"lot outline cuts more than {LOT_CLIP:.0%} of zones {report['lot_clip']}: flagged for the point rebuild")
     for g, rep in report['rows'].items():
         if g in model['rows']:
             log(f"row {g}: on-paint {rep['on_paint']} coverage {rep['coverage']} refined={rep.get('refined')} {rep.get('reason', '')}")
@@ -497,11 +616,20 @@ def replay_moves(placer, state, record, log=print):
             if row:
                 state.model['rows'][row].pop('shift', None); snap_corners(placer, state, row)
             for z in state.model['zones']:
+                if z.get('type') == 'free' and z['id'] in regions[r]: snap_corners(placer, state, z['id'])
+            for z in state.model['zones']:
                 if (z.get('row') or z['id']) in regions[r]: tune_stripes(placer, state, z)
             state.log.append(dict(round=rnd, region=r, move=fix, replayed=True)); done += 1
         regions = regions_of(state)
     log(f'replay: {done} recorded moves re-applied, {missed} skipped')
     return state
+
+
+def zone_report(z):
+    """One zone's entry in loop.json: what it was built as, its fit, and whether it waits for the point rebuild."""
+    return dict(id=z['id'], type=z.get('shape', z['type']), declared=z['declared'], row=z.get('row'), rule=z.get('rule'), iou=z.get('iou'),
+                params=z.get('params'), edges=z.get('edges'), rebuild=z.get('rebuild'), rebuild_reason=z.get('rebuild_reason'),
+                lot_clip=z.get('lot_clip'), match=z.get('match'), note=z.get('note'), **({'undrawn': z['undrawn']} if 'undrawn' in z else {}))
 
 
 def write_marks(site, state, out):
@@ -658,6 +786,8 @@ def loop(site, trace, out, temp, *, rounds=ROUNDS, vision_limit=200, workers=4, 
                 if row:      # the row or its wedges moved: corner snaps are found again from the new position
                     state.model['rows'][row].pop('shift', None); snap_corners(placer, state, row)
                 for z in state.model['zones']:
+                    if z.get('type') == 'free' and z['id'] in regions[r]: snap_corners(placer, state, z['id'])
+                for z in state.model['zones']:
                     if (z.get('row') or z['id']) in regions[r]: tune_stripes(placer, state, z)
                 entry['fix'] = best[2]; entry['score'] = [round(base, 4), round(best[1], 4)]
                 state.log.append(dict(round=rnd, region=r, move=best[2], score=[base, best[1]]))
@@ -671,6 +801,8 @@ def loop(site, trace, out, temp, *, rounds=ROUNDS, vision_limit=200, workers=4, 
     groups = state.groups()
     final = {r: dict(status[r], numeric=numeric(placer, state, regions[r], groups, min_share), members=regions[r],
                      score=region_score(placer, state, regions[r])) for r in regions if r in status}
+    clipped = flag_lot_clips(site.lot, state)      # on the final positions: the fixer may have moved zones since the fit
+    if clipped: log(f'lot outline cuts more than {LOT_CLIP:.0%} of zones {clipped}: flagged for the point rebuild, not silently cut')
     render(site, state, out / 'overlay.jpg')
     write_marks(site, state, out)
     img = cv.imread(str(out / 'overlay.jpg')); f = 2048 / img.shape[1]
@@ -690,9 +822,10 @@ def loop(site, trace, out, temp, *, rounds=ROUNDS, vision_limit=200, workers=4, 
                   undrawn=[dict(id=z['id'], type=z['declared'], reason=z['undrawn']) for z in state.model['zones'] if 'undrawn' in z],
                   retyped=[dict(id=z['id'], declared=z['declared'], built=z.get('shape')) for z in state.model['zones'] if z.get('shape') and z.get('shape') != z['declared']],
                   problems=state.model['problems'],
+                  rebuild=[dict(id=z['id'], reason=z['rebuild_reason']) for z in state.model['zones'] if z.get('rebuild')],
+                  lot_clip=clipped,
                   rows={k: {a: b for a, b in m.items() if a not in ('o', 'u', 'n')} for k, m in state.model['rows'].items()},
-                  zones=[dict(id=z['id'], type=z.get('shape', z['type']), declared=z['declared'], row=z.get('row'), rule=z.get('rule'), iou=z.get('iou'),
-                              params=z.get('params')) for z in state.model['zones']])
+                  zones=[zone_report(z) for z in state.model['zones']])
     (out / 'loop.json').write_text(json.dumps(jsonable(result), indent=1))
     return result
 

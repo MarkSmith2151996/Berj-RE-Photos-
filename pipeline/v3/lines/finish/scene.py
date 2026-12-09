@@ -104,7 +104,13 @@ class Scene:
                 if part.area < .97 * poly.area:
                     geoms = [g for g in getattr(part, 'geoms', [part]) if g.geom_type == 'Polygon']
                     if not geoms: continue
-                    big = max(geoms, key=lambda g: g.area); p['outline'] = np.asarray(big.exterior.coords)[:-1]; cut_any = True
+                    big = max(geoms, key=lambda g: g.area); new_ring = np.asarray(big.exterior.coords)[:-1]
+                    if p.get('painted') is not None:      # shapely may start elsewhere or turn the other way: match flags by position
+                        fe = [(ring[k], ring[(k + 1) % len(ring)], bool(p['painted'][k])) for k in range(len(ring))] if len(p['painted']) == len(ring) else mk.flag_edges(m)
+                        fl = mk.carry_flags(fe, new_ring)
+                        if fl: p['painted'] = fl
+                        else: p.pop('painted', None)
+                    p['outline'] = new_ring; cut_any = True
                     cut = []
                     for st in p.get('stripes', []):
                         seg = LineString(st).intersection(big)

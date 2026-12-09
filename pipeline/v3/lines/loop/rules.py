@@ -12,7 +12,15 @@ node, or a point on the divider or a rail; only zones that follow a curb keep fr
 An edge between two nodes of one index is a stall line, an edge along the divider or a rail
 is that line, and anything else is the row's end edge. The divider end, the stall-line end
 and the wedge corner are therefore one shared point by construction, and move together.
+
+A zone outline is the painted line only. The tracer marks each outline edge painted or not
+(`edges`); an edge that only follows a curb, pad, island or building is a limit of the zone
+and is never drawn, while its stripes still fill the whole outline. A zone with no row is
+type 'free': its corners are free vertices in overhead feet (`FRAME`), so the photo's corner
+snap and stripe tuning reach it the same way they reach a row wedge.
 """
+import re
+
 import numpy as np
 from shapely.geometry import LineString, Polygon
 from shapely.ops import polygonize, unary_union
@@ -22,6 +30,9 @@ UNEVEN_FT = .5      # lattice misfit above which a row keeps its traced spacing 
 FREE_TYPES = ('curb_zone', 'island')
 MARK_TYPES = ('crosswalk', 'stop_bar', 'arrow', 'ada_symbol')
 LARGEST_PIECE_ONLY = False      # the RE-054 stripe rule; set only to redraw an earlier run exactly (`loop --replay`)
+FRAME = dict(o=np.zeros(2), u=np.array([1., 0.]), n=np.array([0., 1.]), pitch=9.)      # a free zone's own frame: overhead feet
+# a trace note with one of these word stems means the outline was guessed: the zone goes to the point rebuild
+REBUILD_NOTE = re.compile(r'\b(?:mask|hid|approx|unclear|interpolat|obscur|cover)\w*', re.I)
 
 
 def _ft(to_feet, pts):
@@ -276,6 +287,8 @@ def construct(m, typ, params):
         return slot(m, params['sides'], params['ua'], params['ub']), []
     if typ == 'snapped':
         return snapped_ring(m, params['verts']), [np.array(e) for e in divider_reach(m, params['verts'])]
+    if typ == 'free':
+        return snapped_ring(m, params['verts']), []
     raise ValueError(typ)
 
 
@@ -360,22 +373,132 @@ def nearest_row(rows, traced):
     return best if best is not None and gap(best) < 12 else None
 
 
+def needs_point_rebuild(zone):
+    """The word of a trace note that says the outline was guessed (masked, hidden, approximate, ...), or None."""
+    notes = [zone.get(k) for k in ('note', 'notes')]
+    text = ' '.join(x if isinstance(x, str) else ' '.join(map(str, x)) for x in notes if x and isinstance(x, (str, list)))
+    hit = REBUILD_NOTE.search(text)
+    return hit.group(0).lower() if hit else None
+
+
+def flag_rebuild(z, reason=None, replace=None):
+    """Send zone `z` to the point rebuild for `reason`; an earlier reason starting with `replace` is dropped first."""
+    old = [r for r in (z.get('rebuild_reason') or '').split('; ') if r and not (replace and r.startswith(replace))]
+    reasons = old + ([reason] if reason and reason not in old else [])
+    if reasons: z['rebuild'], z['rebuild_reason'] = 'points', '; '.join(reasons)
+    else: z.pop('rebuild', None); z.pop('rebuild_reason', None)
+    return z
+
+
+def edge_list(zone, n):
+    """The tracer's per-edge list for an n-corner outline (edge k: corner k -> k+1), or None when not given.
+    A missing or unreadable entry counts as painted."""
+    given = zone.get('edges')
+    if not isinstance(given, list) or not given: return None
+    out = []
+    for k in range(n):
+        e = given[k] if k < len(given) else None
+        p = e.get('painted') if isinstance(e, dict) else e
+        out.append(dict(painted=not (p is False or str(p).strip().lower() in ('false', 'no', '0')),
+                        against=e.get('against') if isinstance(e, dict) else None))
+    return out
+
+
+def edge_paint(ring, traced, painted):
+    """Painted flag of each edge of a rebuilt ring: that of the traced edge its middle half lies along."""
+    a = np.asarray(traced, float); ab = np.roll(a, -1, axis=0) - a; ll = np.maximum((ab * ab).sum(axis=1), 1e-12)
+    r = np.asarray(ring, float); out = []
+    for p, q in zip(r, np.roll(r, -1, axis=0)):
+        s = p + np.array([.25, .5, .75])[:, None] * (q - p)
+        w = np.clip(((s[:, None] - a) * ab).sum(-1) / ll, 0, 1)
+        out.append(bool(painted[int(np.argmin(np.linalg.norm(s[:, None] - (a + w[..., None] * ab), axis=-1).sum(axis=0)))]))
+    return out
+
+
+def outline_flags(z, ring):
+    """Painted flag of each edge of the ring drawn for zone `z` (edge k: corner k -> k+1); None when all are painted."""
+    edges = z.get('edges')
+    if ring is None or not edges or all(e['painted'] for e in edges): return None
+    p = z.get('params'); f = None
+    if p is None: f = z.get('painted')
+    elif 'verts' in p and all('painted' in q for q in p['verts']): f = [q['painted'] for q in p['verts']]
+    elif 'verts' not in p: f = p.get('painted')
+    if f is None or len(f) != len(ring):        # rebuilt as another shape (the fixer's retype): match edges by position
+        f = edge_paint(ring, z['traced'], [e['painted'] for e in edges])
+    return None if all(f) else [bool(x) for x in f]
+
+
+def painted_runs(ring, flags):
+    """Open polylines of consecutive painted edges of a closed ring (edge k: corner k -> k+1)."""
+    r = np.asarray(ring, float); n = len(r)
+    if not any(flags): return []
+    k0 = next(k for k in range(n) if not flags[k]); out, cur = [], None
+    for j in range(1, n + 1):
+        k = (k0 + j) % n
+        if flags[k]:
+            cur = (cur or [r[k]]) + [r[(k + 1) % n]]
+        elif cur:
+            out.append(np.array(cur)); cur = None
+    return out + ([np.array(cur)] if cur else [])
+
+
+def free_zone(traced):
+    """A zone with no row: its curb-rule outline as free vertices in overhead feet (type 'free', frame `FRAME`)."""
+    bent, src = arcs(traced)
+    verts = [dict(kind='free', uv=[float(x), float(y)], **({} if k >= 0 else {'arc': True})) for k, (x, y) in zip(src, bent)]
+    return dict(type='free', row=None, params=dict(verts=verts), ring=bent, iou=round(_iou(bent, traced), 3))
+
+
+def zone_ring(model, z):
+    """(ring, extra lines) of a zone in overhead feet as its parameters say now; ring None when it collapsed."""
+    if z.get('params') is not None and z.get('row') in model['rows']:
+        m = model['rows'][z['row']]; ring, extra = construct(m, z['type'], z['params'])
+        return (None, []) if ring is None else (pt(m, ring), [pt(m, e) for e in extra])
+    if z.get('type') == 'free' and z.get('params'):
+        return snapped_ring(FRAME, z['params']['verts']), []
+    return (np.asarray(z['ring'], float) if 'ring' in z else None), list(z.get('extra', []))
+
+
 def build_zone(zone, rows, to_feet):
-    """Rebuild one zone from the rules. Returns a dict with `ring` in feet or `undrawn` with a reason."""
+    """Rebuild one zone from the rules. Returns a dict with `ring` in feet or `undrawn` with a reason.
+
+    The tracer's per-edge `edges` list rides along: each edge of the rebuilt ring carries the painted
+    flag of the traced edge it follows (on the vertex that starts it, or in `painted`). A note saying
+    the outline was masked, hidden or approximate sets `rebuild='points'`.
+    """
+    z = _build_zone(zone, rows, to_feet)
+    why = needs_point_rebuild(zone)
+    if why: flag_rebuild(z, f"trace note says '{why}'")
+    if not (z.get('edges') and 'ring' in z) or all(e['painted'] for e in z['edges']): return z
+    f = edge_paint(z['ring'], z['traced'], [e['painted'] for e in z['edges']])
+    p = z.get('params')
+    if p is None: z['painted'] = f
+    elif 'verts' in p and len(p['verts']) == len(f):
+        for q, x in zip(p['verts'], f): q['painted'] = x
+    else: p['painted'] = f
+    return z
+
+
+def _build_zone(zone, rows, to_feet):
     typ = zone.get('type', 'unrecognised')
     out = dict(id=zone['id'], type=typ, declared=typ, row=zone.get('row'), color=zone.get('color', 'yellow'),
-               extra=[], rule=None, params=None)
+               extra=[], rule=None, params=None, **({'note': zone['note']} if zone.get('note') else {}))
     if not zone.get('outline') or len(zone['outline']) < 3:
         if typ in MARK_TYPES and zone.get('points') and len(zone['points']) >= 2:
             return dict(out, path=_ft(to_feet, zone['points']), rule='traced mark')
         return dict(out, undrawn='no outline')
     traced = _ft(to_feet, zone['outline'])
     out['traced'] = traced
+    edges = edge_list(zone, len(traced))
+    if edges:
+        out['edges'] = edges
+        if len(zone['edges']) != len(traced): out['edges_mismatch'] = [len(zone['edges']), len(traced)]
     ang = zone.get('stripe_angle_deg'); sp = zone.get('stripe_spacing_px')
     if ang is not None:
         t = np.radians(float(ang)); out['stripe_dir'] = np.array([np.cos(t), -np.sin(t)])
     ft_px = abs(np.asarray(to_feet)[0][0])
     out['stripe_spacing'] = float(np.clip(float(sp) * ft_px, 1., 6.)) if sp else None
+    out['stripe_traced'] = dict(dir=out.get('stripe_dir'), spacing=out['stripe_spacing'])      # the photo tunes around these, every time
     if typ == 'unrecognised' or typ not in ROW_TYPES + FREE_TYPES + MARK_TYPES:
         return dict(out, undrawn='unrecognised marking: flagged, not drawn')
     if typ == 'island':      # a raised curb or planting is a landmark and a limit for the rows around it, never a painted line
@@ -385,7 +508,7 @@ def build_zone(zone, rows, to_feet):
     m = rows.get(zone.get('row')) or nearest_row(rows, traced)
     if m is None:
         if typ in FREE_TYPES:
-            return dict(out, row=None, ring=arcs(traced)[0], rule='curb outline: straight edges and fitted arcs (no row)')
+            return dict(out, shape=typ, **free_zone(traced), rule='curb outline: straight edges and fitted arcs (no row)')
         return dict(out, undrawn='row-end wedge with no row to join')
     if typ == 'access_aisle':
         params = aisle(m, to_row(m, traced))
@@ -406,7 +529,7 @@ def build_zone(zone, rows, to_feet):
     if typ in ROW_TYPES and (len(verts) < 3 or tied < 2 or nodes < 1):
         return dict(out, undrawn=f'wedge does not join row {m["id"]}: {tied}/{len(verts)} corners on the row, {nodes} on a line end')
     if typ in FREE_TYPES and tied == 0:
-        return dict(out, row=None, ring=arcs(traced)[0], rule='curb outline: straight edges and fitted arcs')
+        return dict(out, shape=typ, **free_zone(traced), rule='curb outline: straight edges and fitted arcs')
     if typ in FREE_TYPES:       # corners on the row stay tied to it; the loose part of the outline follows the curb rule
         bent, src = arcs(snapped_ring(m, verts), fixed=[q['kind'] != 'free' for q in verts])
         verts = [verts[k] if k >= 0 else dict(kind='free', uv=[float(x), float(y)], arc=True) for k, (x, y) in zip(src, bent)]
@@ -499,14 +622,18 @@ def primitives(model, drop=()):
         if g in drop: continue
         if 'path' in z:
             out.append(dict(id=z['id'], group=g, cls='mark', pts=z['path'], closed=False, color=z['color'])); continue
-        if z.get('params') is not None and z.get('row') in model['rows']:
-            m = model['rows'][z['row']]
-            ring, extra = construct(m, z['type'], z['params'])
-            if ring is None:
-                continue
-            z = dict(z, ring=pt(m, ring), extra=[pt(m, e) for e in extra])
+        ring, extra = zone_ring(model, z)
+        if ring is None:
+            continue
+        z = dict(z, ring=ring, extra=extra)
         cls = 'mark' if z['declared'] in MARK_TYPES else 'wedge'
-        out.append(dict(id=z['id'], group=g, cls=cls, pts=np.asarray(z['ring']), closed=True, color=z['color'], zone=z.get('shape', z['type'])))
+        flags = outline_flags(z, ring)
+        if flags is None:
+            out.append(dict(id=z['id'], group=g, cls=cls, pts=np.asarray(ring), closed=True, color=z['color'], zone=z.get('shape', z['type'])))
+        else:       # only the painted edges are lines; the first run carries the whole ring for area checks
+            for k, run in enumerate(painted_runs(ring, flags)):
+                out.append(dict(id=z['id'] if k == 0 else f"{z['id']}/e{k}", group=g, cls=cls, pts=run, closed=False, color=z['color'],
+                                zone=z.get('shape', z['type']), **({'ring': np.asarray(ring)} if k == 0 else {})))
         for e in z.get('extra', []):
             out.append(dict(id=z['id'] + '/divider', group=g, cls='divider', pts=e, closed=False, color=z['color']))
         for k, s in enumerate(stripes(z)):

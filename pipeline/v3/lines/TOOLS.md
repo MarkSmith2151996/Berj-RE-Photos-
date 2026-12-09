@@ -223,3 +223,51 @@ Stages (`pipeline/v3/lines/finish/`):
 Outputs in `--out`: `before/` (the layer before measuring, on the slab and on the photo), `visibility.png` (0 blocked, 127 partly, 254 clear) with a preview, `measured/` and `final/` (`*_lines.png` transparent layer, `*_marks.json`, on slab, on photo), `sectors/<id>_{before,measured,r<n>,after,painted}.jpg`, `review.json`, `condition.md` (where the slab's pavement does not match the photo, as the reviewer noted it), `painted_fresh.png`, `painted_worn.png`, `paint.json`, `summary.json`, `progress.json`, `finish.log`.
 
 Tests (synthetic, no client data): `python -m pytest pipeline/v3/lines/finish/` from the repository root (13 tests).
+
+## Natural paint from points on the real paint (RE-058)
+
+`python -m pipeline.v3.lines.natural <command>` puts the overlay's markings on a clean slab so that they look painted on and match the lot. Rows come from the RE-054 overlay and move only as a whole. Wedges, curb zones and handicap groups are rebuilt from GPT points snapped to the real paint. Line ends, arrows and stripe spacing are measured on the photo. An independent reviewer kit checks the result. Every rule is general; nothing in the code names a Fraser zone or row.
+
+```bash
+N="env PYTHONPATH=. run-capped 8G .venv/bin/python -m pipeline.v3.lines.natural"
+# 1. top-down drone view of the lot (photo on the ground plane) and its paint detector
+$N topdown --photo original.jpg --camera loop.json --lot lot.png --map map.png --out td
+# 2. standing objects (poles, bases, sign posts, corrals) as a layer; paint stops 3 in short of bases
+$N objects --slab slab.png --original original.jpg --lot lot.png --camera loop.json --map map.png --out objects
+# 3. hidden bases and seams on the slab: copy a visible base, check the pole is on its row's divider -> slab_v2.png
+$N slabfix --slab slab.png --objects objects/objects.json --map map.png --camera loop.json --marks marks_re054.json \
+  --cleared cleared_layer.png --lot lot.png --objects-alpha objects/objects_alpha.png --out slabfix
+# 4. wedges, curb zones, handicap groups from points (GPT via the ChatGPT login; answers cached)
+$N zones --td td --trace trace.json --marks marks_re054.json --out zones --stage all --map map.png
+#    reviewer-guided re-pick of named groups on the photo, then refit
+$N zones ... --stage repick --repick "Z22,Z23;Z26,Z27,Z28" --repick-ada "Z26" --verdicts round1/verdicts.json
+$N zones ... --stage fit --map map.png
+# 5. line lengths measured to the visible paint end (blocked lines from agreeing neighbours)
+$N lengths --td td --marks zones/marks.json --out marks_len.json --report lengths.json
+# 6. measured handicap groups, then arrows and ticks onto their own paint
+$N ada --measured --marks marks_len.json --photo original.jpg --camera loop.json --map map.png --groups-from zones/ada_jobs.json --lot lot.png --out ada
+$N arrows --marks ada/marks.json --photo original.jpg --camera loop.json --map map.png --lot lot.png --out marks.json --report arrows.json
+# 7. render: slab -> paint -> standing objects -> wires
+$N render --marks marks.json --slab slabfix/slab_v2.png --camera loop.json --lot lot.png --objects slabfix/objects_alpha_v2.png --wires map.png --paint-pavement td/det_photo.png --map map.png --out final --name final
+# 8. review kit: planted mistakes, three crops per region, scoring, diagnostic overlay, before/after crops
+$N review plant --marks marks.json --camera loop.json --lot lot.png --seed 23 --n 6 --out round
+$N review crops --result final/final.png --original original.jpg --td td --camera loop.json --lot lot.png --out round/crops --planted round/planted.png --plants round/plants.json
+$N review score --round round --verdicts round/verdicts.json      # caught: a finding of the right type within 80 px of the planted line
+$N review diag --result final/final.png --marks marks.json --camera loop.json --open open_items.json --out diagnostic.jpg
+$N review keycrops --spots spots.json --original original.jpg --before before.png --result final/final.png --out keycrops
+```
+
+Modules (`pipeline/v3/lines/natural/`):
+
+- **`ground.py`**: `Ground` (ground feet to photo pixels and back, pixels per foot) and `Frame` (a top-down grid oriented like the photo, never mirrored).
+- **`topdown.py`**: the photo warped onto the ground (`td.png`, boosted copy, lot, blocked = map classes vehicle, shadow, temporary, fixture, wire), with a ridge paint detector per tile (`det.png`, `det_photo.png`).
+- **`sheet.py`, `paint.py`, `render.py`**: marks drawn on a 0.05 ft/px ground sheet (4 in lines, fixed yellow and blue palette), worn by the slab's own texture and warped into the photo with mip blending. The stack is slab, paint, standing objects, wires. `paint_pavement` lets visible drone paint that runs past the lot outline count as pavement; fixtures and wires are refused. Writes the render, a 2048 px preview and one PNG per layer.
+- **`standing.py`** (`objects`): standing-object alpha from the slab map, with a gap kept clear around bases.
+- **`slabfix.py`**: hidden or cut lamp bases replaced by a copy of a visible base once the pole is confirmed on its row's divider; seam check; grain back on smooth invented tiles (`retexture`, `retexture_around`).
+- **`zones.py`**: GPT point picks on top-down or photo crops, snapped to paint. A refit that turns an edge by more than 8° is refused, and the picked outline is kept when snapping would fold the shape. Three or more picked stripes set the stripe grid on their own (1.8 to 7 ft). Aisles with no measurable stripes take the lot's measured aisle hatch, marked as neighbour fill. Dividers stop at zone edges.
+- **`lengths.py`**: each stall line walked on the top-down view to its visible paint end. A line is shortened only when the drone view and the photo detector both see bare pavement after it, and extended up to 4 ft where paint runs on. A blocked line takes its neighbours' length when they agree. A line is dropped only when neither view sees paint in clear view.
+- **`ada.py`**: measured handicap groups (blue slots, symbols, head-of-row extensions).
+- **`arrows.py`**: arrow and tick fills moved onto their own paint (a good spot close by wins); fills that land on a roof or facade are dropped and listed.
+- **`review.py`**: regions, three crops each (boosted original with coordinate ticks, top-down view, result), six kinds of planted mistake kept out of their original's batch, type-aware scoring, the diagnostic overlay (solid = drawn from visible paint, dashed = aerial or neighbour fill, dotted = layout, red ring = open reviewer item) and before/after crops.
+
+Tests (synthetic, no client data): `python -m pytest pipeline/v3/lines/natural/test_natural.py`.

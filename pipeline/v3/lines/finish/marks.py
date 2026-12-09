@@ -114,16 +114,17 @@ def from_state(state, drop=()):
                         dict(row=g, on=q['s']) if q['kind'] == 'line' else None for q in z['params']['verts']]
         else:
             ring = np.asarray(z['ring'], float)
+        painted = rules.outline_flags(z, ring)      # None: every edge painted; else edges along a curb/pad/building are not drawn
         if declared in rules.MARK_TYPES:
             kind = 'arrow' if declared == 'arrow' else 'symbol' if declared == 'ada_symbol' else 'mark'
             out.append(dict(id=z['id'], kind=kind, type=declared, group=gid, row=g, color=z['color'], outline=tf(hm, ring), ft=ring,
-                            evidence='aerial', visible=None))
+                            evidence='aerial', visible=None, **({'painted': painted} if painted else {})))
             continue
         zz = dict(z, ring=ring)
         mark = dict(id=z['id'], kind='wedge', type=z.get('shape', z['type']), group=gid, row=g, color=z['color'],
                     outline=tf(hm, ring), ft=ring, ties=ties, evidence='aerial', visible=None,
                     stripe=dict(dir=z.get('stripe_dir'), spacing=z.get('stripe_spacing'), phase=z.get('stripe_phase')),
-                    pieces=[dict(outline=tf(hm, ring), stripes=[tf(hm, s) for s in rules.stripes(zz)])])
+                    pieces=[dict(outline=tf(hm, ring), stripes=[tf(hm, s) for s in rules.stripes(zz)], **({'painted': painted} if painted else {}))])
         out.append(mark)
         for k, e in enumerate(extra):
             e = np.asarray(e, float)
@@ -145,13 +146,53 @@ def segments(mark):
             ring = np.asarray(p['outline'], float)
             if mark.get('open'):       # a planted error: one edge left undrawn
                 out.append(('wedge', ring, False))
+            elif p.get('painted') is not None and len(p['painted']) == len(ring):      # unpainted edges are limits, never lines
+                out += [('wedge', r, False) for r in rules.painted_runs(ring, p['painted'])]
             else:
                 out.append(('wedge', ring, True))
             out += [('stripe', np.asarray(s, float), False) for s in p.get('stripes', [])]
         return out
     if 'path' in mark:
         return [('mark', np.asarray(mark['path'], float), False)]
-    return [('mark', np.asarray(mark['outline'], float), True)]
+    ring = np.asarray(mark['outline'], float)
+    if mark.get('painted') is not None and len(mark['painted']) == len(ring):
+        return [('mark', r, False) for r in rules.painted_runs(ring, mark['painted'])]
+    return [('mark', ring, True)]
+
+
+def flag_edges(mark):
+    """The painted/unpainted flags of a wedge as positioned edges [(a, b, painted)], kept on the mark once so that later
+    rebuilds (stripes, slides, lot clips) can carry them over by position. [] when every edge is painted."""
+    if '_flag_edges' in mark: return mark['_flag_edges']
+    out = []
+    for p in mark.get('pieces') or []:
+        ring = np.asarray(p['outline'], float); fl = p.get('painted')
+        if fl is None or len(fl) != len(ring): continue
+        out += [(ring[k], ring[(k + 1) % len(ring)], bool(fl[k])) for k in range(len(ring))]
+    if not out and mark.get('painted') is not None and mark.get('outline') is not None:
+        ring = np.asarray(mark['outline'], float)
+        if len(mark['painted']) == len(ring): out = [(ring[k], ring[(k + 1) % len(ring)], bool(mark['painted'][k])) for k in range(len(ring))]
+    mark['_flag_edges'] = out if any(not f for _, _, f in out) else []
+    return mark['_flag_edges']
+
+
+def carry_flags(edges, ring, tol=None):
+    """Flags for each edge of `ring` from the nearest flagged edge (midpoint to segment distance, similar direction).
+    None when there is nothing to carry (every edge painted)."""
+    if not edges: return None
+    ring = np.asarray(ring, float); n = len(ring); out = []
+    span = float(np.ptp(ring, axis=0).max()) if n else 1.; tol = tol if tol is not None else max(6., .15 * span)
+    for k in range(n):
+        a, b = ring[k], ring[(k + 1) % n]; m = (a + b) / 2; d = b - a; L = np.linalg.norm(d)
+        best = None
+        for p, q, f in edges:
+            e = q - p; le = np.linalg.norm(e)
+            if le < 1e-9 or L < 1e-9: continue
+            t = np.clip((m - p) @ e / le ** 2, 0, 1); dist = np.linalg.norm(m - (p + t * e))
+            if abs(d @ e) / (L * le) < .8: dist += tol      # a different direction is a worse match
+            if best is None or dist < best[0]: best = (dist, f)
+        out.append(True if best is None or best[0] > tol else best[1])
+    return out
 
 
 def points(mark):

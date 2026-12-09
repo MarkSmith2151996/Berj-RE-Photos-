@@ -77,8 +77,10 @@ def main():
             for s in r.get('stall_lines', []): d.line([P(p) for p in s], fill=(255, 40, 40), width=1)
             if r.get('stall_lines'): d.text(P(r['stall_lines'][0][0]), r['id'], fill=(255, 255, 255), stroke_width=2, stroke_fill=(0, 0, 0))
         for z in lay.get('zones', []):
-            pts = [P(p) for p in z['outline']]
-            d.line(pts+pts[:1], fill=(0, 255, 255) if z.get('color') == 'blue' else (255, 200, 0), width=1)
+            pts = [P(p) for p in z['outline']]; ed = z.get('edges') or []
+            for k in range(len(pts)):   # an edge marked unpainted (curb, pad, building) shows grey
+                e = ed[k] if k < len(ed) and isinstance(ed[k], dict) else {}
+                d.line([pts[k], pts[(k+1) % len(pts)]], fill=(128, 128, 128) if e.get('painted') is False else (0, 255, 255) if z.get('color') == 'blue' else (255, 200, 0), width=1)
             d.text(pts[0], z['id']+':'+z['type'], fill=(255, 255, 255), stroke_width=2, stroke_fill=(0, 0, 0))
         for m in lay.get('matches', []):
             x, y = P(m['aerial_px']); d.ellipse((x-4, y-4, x+4, y+4), outline=(0, 255, 0)); d.text((x+5, y), m['name'], fill=(0, 255, 0))
@@ -122,15 +124,21 @@ JOB
      divider (or its extension) splits it.
    - small_v: a small striped triangle or V at a row end on one side only.
    - access_aisle: a blue (or accessible) striped aisle beside an accessible stall.
-   - curb_zone: a striped zone whose outline follows a curb, island or building (often curved).
+   - curb_zone: a striped zone that stops against a curb, island, pad or building (often curved). Its outline
+     is still the PAINTED line only: a curb, island, pad or building edge is a limit of the zone, not a line.
    - island, crosswalk, stop_bar, arrow, ada_symbol: what they say.
    - unrecognised: anything painted that fits none of the above. Never force a shape into another type.
-   For each zone give: outline (polygon of the painted outline, corners in order), row (id of the row it
+   For each zone give: outline (polygon of the zone, corners in order; where the zone stops at a curb, island,
+   pad or building with no painted line, close it along that edge), edges (one entry per outline edge in
+   outline order, edge k running from corner k to corner k+1 and the last back to corner 0:
+   {{"painted": true|false, "against": "curb"|"pad"|"building"|"island"|null}}; painted is true only where a
+   painted line runs along that edge, against names what the zone stops at there), row (id of the row it
    joins, or null), end ("start" = at stall_lines[0], "end" = at the last stall line, or null),
    stripe_angle_deg (direction of the stripes inside, image degrees: 0 = along +x, 90 = along +y, measured on
    the card), stripe_spacing_px (centre to centre, in overhead px), color, and for arrows a "points" path
    from tail to tip. Wedge corners that sit on a stall-line end or divider end must use the SAME
-   coordinates as that line end.
+   coordinates as that line end. In note say plainly when any part of an outline is hidden, masked by cars,
+   approximate or interpolated.
 4. matches: at least 8 fixed GROUND-LEVEL points that you can identify in BOTH the overhead and the photo,
    spread over the whole lot, near and far: painted wedge corners, divider ends, curb or island tips,
    light-pole bases, manholes, building base corners at the pavement. Never roofs, cars or shadows. Use
@@ -150,6 +158,7 @@ OUTPUT: write layout.json in this folder (valid JSON, overhead pixel coordinates
   "rows":[{{"id":"R1","kind":"double","divider":[[x,y],[x,y]],"stall_lines":[[[x,y],[x,y]],...],
            "stall_count":12,"herringbone":false,"inferred":[],"color":"white","note":""}}],
   "zones":[{{"id":"Z1","type":"end_triangle","row":"R1","end":"start","outline":[[x,y],...],
+            "edges":[{{"painted":true,"against":null}},{{"painted":false,"against":"curb"}},...],
             "stripe_angle_deg":45,"stripe_spacing_px":11,"color":"yellow","note":""}}],
   "matches":[{{"name":"pole base by R1","aerial_px":[x,y],"photo_px":[x,y],"kind":"pole_base"}}],
   "lot_photo":[[[x,y],[x,y],[x,y],...]],

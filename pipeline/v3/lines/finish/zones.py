@@ -138,10 +138,13 @@ def tie_corners(sc, z):
 
 
 def slide_edges(sc, z, hm):
-    """Each straight edge onto its own painted edge; corners re-cut where neighbouring edges meet."""
+    """Each straight edge onto its own painted edge; corners re-cut where neighbouring edges meet. Unpainted edges
+    (curb, pad or building limits) are never slid onto paint."""
     ring = np.array(z['outline'], float); n = len(ring); inv = np.linalg.inv(hm)
     ft = tf(inv, ring); lines = [None] * n; found = 0; tried = 0
+    flags = mk.carry_flags(mk.flag_edges(z), ring)
     for k in range(n):
+        if flags is not None and not flags[k]: continue
         a, b = ring[k], ring[(k + 1) % n]; fa, fb = ft[k], ft[(k + 1) % n]
         if np.linalg.norm(fb - fa) < MIN_EDGE_FT or np.linalg.norm(b - a) < 14: continue
         al, ac = scales(hm, fa, fb)
@@ -308,6 +311,7 @@ def stripe_lines(poly_ft, st):
 
 def build_pieces(sc, z, hm):
     """Pieces of the outline (a self-crossing outline and a wedge the divider runs through both give two), each striped on its own."""
+    flag_edges = mk.flag_edges(z)      # read before the pieces are replaced
     ring_px = np.array(z['outline'], float); inv = np.linalg.inv(hm); ring = tf(inv, ring_px)
     parts = rules.pieces(ring, 3.)
     g = z.get('row'); div = sc.by_id.get(f'{g}/divider') if g else None
@@ -329,7 +333,8 @@ def build_pieces(sc, z, hm):
         else:
             got['source'] = 'photo'
         segs = stripe_lines(poly, got)
-        out.append(dict(outline=tf(hm, pr), stripes=[tf(hm, s) for s in segs], stripe_source=got['source'],
+        fl = mk.carry_flags(flag_edges, tf(hm, pr))
+        out.append(dict(outline=tf(hm, pr), stripes=[tf(hm, s) for s in segs], stripe_source=got['source'], **({'painted': fl} if fl else {}),
                         stripe_spacing_ft=round(float(got['spacing']), 2), stripes_measured=int(got.get('found', 0)),
                         stripe_angle_deg=round(float(np.degrees(np.arctan2(got['dir'][1], got['dir'][0])) % 180), 1)))
         rep.append(dict(source=got['source'], spacing=round(float(got['spacing']), 2), measured=int(got.get('found', 0)), stripes=len(segs)))
