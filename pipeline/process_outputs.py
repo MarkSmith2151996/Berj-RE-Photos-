@@ -13,7 +13,14 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 
-def register(source_path: Path, generated_path: Path, output_path: Path) -> dict[str, object]:
+def register(source_path: Path, generated_path: Path, output_path: Path, *,
+             border_mode: int = cv2.BORDER_CONSTANT) -> dict[str, object]:
+    """Warp a generation onto its source photo.
+
+    ``border_mode`` fills the frame edge the warped generation does not reach. The default
+    (black) is the original behaviour; ``cv2.BORDER_REPLICATE`` extends the nearest generated
+    pixels instead, so a small shift does not leave a dark sliver along an edge.
+    """
     source = cv2.imread(str(source_path), cv2.IMREAD_COLOR)
     generated = cv2.imread(str(generated_path), cv2.IMREAD_COLOR)
     if source is None or generated is None:
@@ -40,7 +47,8 @@ def register(source_path: Path, generated_path: Path, output_path: Path) -> dict
         raise ValueError("Homography estimation failed")
     scale_matrix = np.diag([1 / scale, 1 / scale, 1])
     homography = scale_matrix @ h_small @ np.linalg.inv(scale_matrix)
-    warped = cv2.warpPerspective(generated, homography, (width, height), flags=cv2.INTER_CUBIC)
+    warped = cv2.warpPerspective(generated, homography, (width, height), flags=cv2.INTER_CUBIC, borderMode=border_mode)
+    reach = cv2.warpPerspective(np.full((height, width), 255, np.uint8), homography, (width, height), flags=cv2.INTER_NEAREST)
     # Constrained dense local refinement accommodates small residual warps without large jumps.
     original_gray = cv2.cvtColor(source, cv2.COLOR_BGR2GRAY)
     warped_gray = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY)
@@ -51,7 +59,8 @@ def register(source_path: Path, generated_path: Path, output_path: Path) -> dict
     output_path.parent.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(output_path), aligned)
     inlier_count = int(inliers.sum()) if inliers is not None else 0
-    return {"matches": len(good), "homography_inliers": inlier_count, "inlier_fraction": inlier_count / len(good), "local_flow_clamp_px": 6}
+    return {"matches": len(good), "homography_inliers": inlier_count, "inlier_fraction": inlier_count / len(good), "local_flow_clamp_px": 6,
+            "uncovered_fraction": float((reach == 0).mean())}
 
 
 def restore_sign_text(source_path: Path, registered_path: Path, output_path: Path, boxes_path: Path) -> dict[str, object]:

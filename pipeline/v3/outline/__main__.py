@@ -58,7 +58,14 @@ def analyze(img, idx, body, path):
     return cs,prob,seg
 
 
-def pipeline(photo, colormap, cars, out, clues=None, workers=4, sector_judge=False):
+CAPS = {'trace':36,'meaning':20,'checker':34,'judge_vision':300,'judge_generation':8}
+
+
+def pipeline(photo, colormap, cars, out, clues=None, workers=4, sector_judge=False, *, presets=None, caps=None):
+    """``presets`` limits the tracer presets; ``caps`` lowers the per-pass session caps (see CAPS)."""
+    presets = tuple(presets or PRESETS); caps = {**CAPS,**(caps or {})}
+    if not set(presets) <= set(PRESETS) or set(caps) != set(CAPS):
+        raise ValueError('Unknown tracer preset or cap name')
     out.mkdir(parents=True,exist_ok=True)
     colormap = colormap or generate(photo,out)
     img,idx,body = inputs(photo,colormap,cars)
@@ -68,7 +75,7 @@ def pipeline(photo, colormap, cars, out, clues=None, workers=4, sector_judge=Fal
     base = contours(idx,img.shape[:2],s)
     initial_base = base
     with ThreadPoolExecutor(3) as pool:
-        fs = {n:pool.submit(trace,img,base,n,out/'initial'/n,workers=workers) for n in PRESETS}
+        fs = {n:pool.submit(trace,img,base,n,out/'initial'/n,workers=workers,cap=caps['trace']) for n in presets}
         f = pool.submit(locate,img,out/'locator',clues)
         print('Initial line pass',flush=True)
         cs,prob,segs = analyze(img,idx,body,out/'initial-lines.npz')
@@ -80,7 +87,7 @@ def pipeline(photo, colormap, cars, out, clues=None, workers=4, sector_judge=Fal
     spots += [('automatic asphalt/trace disagreement',loc) for loc in suspects(idx,img,prob,cs,traces[name],s)
               if all(np.linalg.norm(loc-q)>40*s for q in site.values())]
     print('Meaning patches',len(spots),flush=True)
-    revised,patches = meaning(img,idx,spots,out/'meaning',workers=workers)
+    revised,patches = meaning(img,idx,spots,out/'meaning',workers=workers,cap=caps['meaning'])
     cv.imwrite(str(out/'corrected-map.png'),revised)
     if np.array_equal(idx,revised):
         tr = traces[name]
@@ -89,12 +96,12 @@ def pipeline(photo, colormap, cars, out, clues=None, workers=4, sector_judge=Fal
         base = contours(revised,img.shape[:2],s)
         print('Corrected line/trace pass',flush=True)
         with ThreadPoolExecutor(1) as pool:
-            f = pool.submit(trace,img,base,name,out/'corrected'/name,workers=workers)
+            f = pool.submit(trace,img,base,name,out/'corrected'/name,workers=workers,cap=caps['trace'])
             cs,prob,segs = analyze(img,revised,body,out/'corrected-lines.npz')
             tr = f.result()
     lab = cv.cvtColor(cv.GaussianBlur(img,(0,0),s),cv.COLOR_BGR2LAB).astype(np.float32)
     print('Chooser',flush=True)
-    geom, rows, shares, checker = choose(img,cs,tr,prob,lab,segs,out,workers=workers)
+    geom, rows, shares, checker = choose(img,cs,tr,prob,lab,segs,out,cap=caps['checker'],workers=workers)
     overlays(img,cs,tr,geom,rows,out)
     from .lot_outline_lines import mask
     cv.imwrite(str(out/'lot-map-initial.png'),mask(base if np.array_equal(idx,revised) else contours(idx,img.shape[:2],s),img.shape[:2],'ps'))
@@ -115,15 +122,19 @@ def pipeline(photo, colormap, cars, out, clues=None, workers=4, sector_judge=Fal
 
         # Export independently of the RE-035 calibration winner and retain the
         # RE-035 products at their existing paths for reproducible comparisons.
-        for preset,preset_trace in [('fine',tr if name=='fine' else traces['fine']),('wide',traces['wide'])]:
-            anchor = cs if preset=='fine' and name=='fine' else initial_base
+        for preset in presets:
+            corrected = preset=='fine' and name=='fine'
+            preset_trace = tr if corrected else traces[preset]
+            anchor = cs if corrected else initial_base
             if len(anchor) != len(preset_trace) or any(len(c['ps']) != len(q) for c,(q,_) in zip(anchor,preset_trace)):
                 raise ValueError(f'{preset} trace/contour frame mismatch')
             cv.imwrite(str(out/f'lot-{preset}.png'),mask([dict(c,q=q) for c,(q,_) in zip(anchor,preset_trace)],img.shape[:2]))
         candidates = {'map':out/'lot-map.png','lines':out/'lot-lines.png',
-                      **{preset:out/f'lot-{preset}.png' for preset in PRESETS}}
+                      **{preset:out/f'lot-{preset}.png' for preset in presets}}
         del lab, prob, img
-        judge_outline(photo,candidates,out/'corrected-map.png',out/'sector-judge',workers=workers)
+        judge_outline(photo,candidates,out/'corrected-map.png',out/'sector-judge',
+                      'fine' if 'fine' in presets else presets[0],workers=workers,
+                      vision_limit=caps['judge_vision'],generation_limit=caps['judge_generation'])
 
 
 def main():
@@ -132,9 +143,13 @@ def main():
     for name in ('colormap','cars','clues'): p.add_argument('--'+name,type=Path)
     p.add_argument('--workers',type=int,choices=range(1,5),default=4)
     p.add_argument('--skip-sector-judge',action='store_true',help='Replay only the RE-035 workflow')
+    p.add_argument('--presets',default=','.join(PRESETS),help='Comma list of tracer presets to run')
+    for name,value in CAPS.items():
+        p.add_argument('--cap-'+name.replace('_','-'),type=int,default=value,help=f'Session cap (default {value})')
     a = p.parse_args()
     pipeline(a.image,a.colormap,a.cars,a.out,json.loads(a.clues.read_text()) if a.clues else None,
-             a.workers,sector_judge=not a.skip_sector_judge)
+             a.workers,sector_judge=not a.skip_sector_judge,presets=a.presets.split(','),
+             caps={name:getattr(a,'cap_'+name) for name in CAPS})
 
 
 if __name__=='__main__': main()

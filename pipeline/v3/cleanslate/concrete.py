@@ -19,6 +19,18 @@ KEEP EXACTLY AS THEY ARE: curbs, sidewalks, grass islands, light poles and their
 Do not crop, zoom, rotate, shift or change the framing. Photorealistic, high detail."""
 
 
+# The same instruction for any property photo: no property-specific objects, no assumed pavement
+# colour or age (the fill follows the pavement the photo shows), nothing invented, and what
+# stood behind a removed object is continued from its visible parts.
+PROMPT_GENERAL = f"""Edit image 1, a daylight photo of part of a parking lot. The flat gray areas are masked out: leave them exactly as they are. Make exactly one change: empty the pavement.
+REMOVE completely: every car, SUV, pickup, van and truck, every person wherever they stand (on the pavement, a walkway, a sidewalk or the street) with anything they carry, every donation bin, clothing drop box and traffic cone, trash and debris on the pavement, the shadow of every removed object, and every painted parking stripe, stall line, hatched area, arrow and painted symbol on the pavement.
+FILL every removed area with the lot's own pavement, continued naturally from the open pavement right next to it in image 1: exactly its tone, brightness and colour, its grain, its wear and mottling. Do not make the pavement lighter, grayer, older or newer than it is in image 1. Where a removed person or object stood on a sidewalk, a walkway or grass, continue that sidewalk, walkway or grass instead. Where a removed vehicle, person or object stood in front of a wall, storefront, door, curb, wheel stop, grass edge or walkway, continue that wall, storefront, door, curb, wheel stop, grass edge or walkway behind it from its visible parts. Do not add new cracks, stains, puddles, patches, tire marks, lines or objects: no manhole, drain, grate, curb, wheel stop, awning, sign or pole that is not visible in image 1.
+KEEP EXACTLY AS THEY ARE: buildings, storefronts, signs and their text, curbs and painted curbs, sidewalks, grass islands, light poles and their bases, sign posts, utility boxes, hydrants, wheel stops, overhead wires and all of their shadows; the daylight lighting, white balance and colors.
+{KEEP_GROUND}
+Do not crop, zoom, rotate, shift or change the framing. Photorealistic, high detail."""
+assert 'garbage truck' not in PROMPT_GENERAL and 'weathered' not in PROMPT_GENERAL
+
+
 def spot_prompt(target: str) -> str:
     return (f"Retouch only this local parking-lot defect: {target}. "
             "Match the neighboring weathered pavement, shadow, and grain. Preserve the exact roof, wall, curb, sidewalk, grass, wires, fixtures and photo framing. "
@@ -205,8 +217,12 @@ def align(reference, fixed, generated):
     return pixels,coverage,stats
 
 
-def merge_tiles(shape, tiles, lot):
-    """Feather overlaps after robust tile color-offset matching on common pavement."""
+def merge_tiles(shape, tiles, lot, *, feather=None):
+    """Feather overlaps after robust tile color-offset matching on common pavement.
+
+    ``feather`` is the seam ramp in native pixels; omitted, the 5280-tuned preset applies.
+    """
+    feather = PRESET['seam_feather'] if feather is None else feather
     total = np.zeros(shape,np.float32); weights = np.zeros(shape[:2],np.float32)
     gains = []
     for (x,y,r,b), im, valid in tiles:
@@ -215,7 +231,7 @@ def merge_tiles(shape, tiles, lot):
         dst=np.s_[t:z,l:a]; src=np.s_[t-y:z-y,l-x:a-x]
         border=cv.copyMakeBorder(valid.astype('uint8'),1,1,1,1,cv.BORDER_CONSTANT,value=0)
         ramp = cv.distanceTransform(border,cv.DIST_L2,5)[1:-1,1:-1][src]
-        ramp = np.minimum(1,ramp/PRESET['seam_feather'])
+        ramp = np.minimum(1,ramp/feather)
         im=im[src].astype(np.float32); weight=weights[dst]
         overlap=(ramp>.15)&(weight>.15)&lot[dst]
         offset=np.zeros(3,np.float32)
@@ -277,13 +293,15 @@ def conditions(base, open_pavement, water):
     return rows
 
 
-def condition_layers(base, cleared, open_pavement, elements, ring_allowed=None):
+def condition_layers(base, cleared, open_pavement, elements, ring_allowed=None, *, old_paint=None):
     """Transfer original pixels with a component-local robust ring gain."""
     outputs={k:(np.zeros_like(base),np.zeros(base.shape[:2],np.uint8)) for k in TYPES+('paint',)}
     features=np.zeros(open_pavement.shape,bool)
     for typ,(x,y,r,b),mask,area in elements:
         if typ!='paint': features[y:b,x:r] |= mask
     for typ,(x,y,r,b),mask,area in elements:
+        if old_paint is not None and typ=='paint':
+            continue
         p=19
         l,t,a,z=max(0,x-p),max(0,y-p),min(base.shape[1],r+p),min(base.shape[0],b+p)
         sl=np.s_[t:z,l:a]; m=np.zeros((z-t,a-l),bool); m[y-t:b-t,x-l:r-l]=mask
@@ -293,6 +311,11 @@ def condition_layers(base, cleared, open_pavement, elements, ring_allowed=None):
         if ring.sum()>=20:
             gain=np.clip(np.median(cleared[sl][ring],axis=0)/np.maximum(24,np.median(base[sl][ring],axis=0)),.68,1.40)
         feather=inward(dm,PRESET['condition_feather']); feather[~open_pavement[sl]]=0
+        if old_paint is not None:
+            # An explicitly typed, dark crack/joint core is condition, even
+            # where it intersects a marking. Its feather cannot restore paint.
+            core = m if typ in ('cracks','joints') else np.zeros_like(m)
+            feather[old_paint[sl] & ~core] = 0
         canvas,alpha=outputs[typ]; update=feather>alpha[sl]
         canvas[sl][update]=u8(base[sl][update]*gain); alpha[sl][update]=feather[update]
     return outputs
