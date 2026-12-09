@@ -69,6 +69,22 @@ def run_lines(photo: Photo | None = None, *, workers: int = 4, vision_limit: int
 
 
 def main():
+    if sys.argv[1:2] and sys.argv[1] in ('import-gpt-export', 'register-aerial', 'paint-layout'):
+        from .aerial_cli import main as aerial_main
+        return aerial_main(sys.argv[1:])
+    if sys.argv[1:2] == ['finish']:
+        from .finish.run import main as finish_main
+        sys.argv = [sys.argv[0] + ' finish'] + sys.argv[2:]
+        raise SystemExit(finish_main())
+    if sys.argv[1:2] == ['loop']:
+        from .loop.run import main as loop_main
+        return loop_main(sys.argv[2:])
+    if sys.argv[1:2] == ['gpt-trace']:
+        from .gpt.pipeline import main as gpt_main
+        return gpt_main(sys.argv[2:])
+    if sys.argv[1:2] == ['trace']:
+        from .trace.pipeline import main as trace_main
+        return trace_main(sys.argv[2:])
     if sys.argv[1:2] == ['placement-v2']:
         return run_lines(placement_args=sys.argv[2:])
     parser=argparse.ArgumentParser(__doc__)
