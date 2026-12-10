@@ -94,13 +94,20 @@ def background(sig, blocked, size):
     return b.astype(np.float32) / 255 * (hi - lo) + lo
 
 
-def strip_response(sig, widths, bg=None, side_gap=1.6, dark_side=6.0):
-    """(response, direction index) of the two-sided strip filter on `sig` (float32 image).
+def strip_response(sig, widths, bg=None, side_gap=1.6, dark_side=6.0, soft_near=None):
+    """(response, direction index, soft response) of the two-sided strip filter on `sig` (float32 image).
 
     response = min(centre - left, centre - right), and, when the pavement level `bg` is given, also capped by
     centre - bg (the strip must stand above the pavement) and refused where one side is darker than the pavement by
-    more than `dark_side` (the bright fringe next to a dark wire or crack is not paint)."""
+    more than `dark_side` (the bright fringe next to a dark wire or crack is not paint).
+
+    soft response (RE-061): where a strip was refused only because one side is dark and that side lies on a wire
+    (`soft_near`: pixels within a side offset of a wire), the two-sided test is made on the side away from the wire
+    and against the pavement: min(centre - brighter side, centre - bg). It is kept apart from the response and used
+    only along lines the tracer already predicts (an extended outline side or a stripe line)."""
     best = np.full(sig.shape, -1e9, np.float32); arg = np.zeros(sig.shape, np.uint8)
+    soft = np.full(sig.shape, -1e9, np.float32) if soft_near is not None else None
+    sarg = np.zeros(sig.shape, np.uint8)
     for i, (th, wpx) in enumerate(widths):
         hw = max(1.0, wpx / 2)
         kc, kp, km = _kernels(th, hw, side_gap + .25 * hw)
@@ -108,25 +115,60 @@ def strip_response(sig, widths, bg=None, side_gap=1.6, dark_side=6.0):
         r = np.minimum(c - p, c - m)
         if bg is not None:
             r = np.minimum(r, c - bg)
-            r[np.minimum(p, m) < bg - dark_side] = -1e3
+            dark = np.minimum(p, m) < bg - dark_side
+            if soft is not None:
+                # the dark side is the wire; the far side must still be a full two-sided step down from the strip
+                s = np.minimum(c - np.maximum(p, m), c - bg)
+                s = np.where(dark & soft_near & (np.maximum(p, m) >= bg - dark_side), s, -1e9)
+                sb = s > soft; soft[sb] = s[sb]; sarg[sb] = i
+            r[dark] = -1e3
         better = r > best; best[better] = r[better]; arg[better] = i
-    return best, arg
+    if soft is not None:            # refused pixels take the direction of their soft strip
+        ref = best <= -500; arg[ref] = sarg[ref]
+    return best, arg, soft
 
 
-def detect(photo, ground, roi, blocked, up=2, n_dir=16):
+def dark_lines(sig, widths, bg, dark_side=6.0, min_px=12):
+    """Thin dark lines (wires seen from above, their shadows): darker than both sides at the strip width by more than
+    `dark_side` and darker than the pavement level `bg` by more than `dark_side`; specks under `min_px` dropped."""
+    best = np.full(sig.shape, -1e9, np.float32)
+    for th, wpx in widths:
+        hw = max(1.0, wpx / 2); kc, kp, km = _kernels(th, hw, 1.6 + .25 * hw)
+        c = cv.filter2D(sig, cv.CV_32F, kc); p = cv.filter2D(sig, cv.CV_32F, kp); m = cv.filter2D(sig, cv.CV_32F, km)
+        np.maximum(best, np.minimum(np.minimum(p - c, m - c), bg - c), out=best)
+    msk = (best > dark_side).astype(np.uint8)
+    n, lab, st, _ = cv.connectedComponentsWithStats(msk, 8)
+    keep = st[:, cv.CC_STAT_AREA] >= min_px; keep[0] = False
+    return keep[lab]
+
+
+def detect(photo, ground, roi, blocked, up=2, n_dir=16, soft_wires=True):
     """Paint on the photo ROI, one pass per colour.
 
     Returns dict with, per colour ('yellow', 'blue'): `resp` (strip response, z-scored against the ROI's own
-    unblocked pixels), `theta` (photo direction of the strip, radians), all on the ROI upsampled by `up`; plus
-    `blocked` (any cause, upsampled) and `up`.
+    unblocked pixels), `theta` (photo direction of the strip, radians), `resp_soft` (the soft response next to wires,
+    z-scored with the same noise level; 0 elsewhere), all on the ROI upsampled by `up`; plus `blocked` (any cause,
+    upsampled), `blocked_cause` (per cause, upsampled) and `up`.
     """
     x0, y0, x1, y1 = roi
     img = cv.resize(photo[y0:y1, x0:x1], None, fx=up, fy=up, interpolation=cv.INTER_CUBIC)
     L, yel, blu = channels(img)
-    blk = np.zeros(img.shape[:2], bool)
-    for m in blocked.values(): blk |= cv.resize(m.astype(np.uint8), (img.shape[1], img.shape[0]), interpolation=cv.INTER_NEAREST) > 0
+    blk = np.zeros(img.shape[:2], bool); cause = {}
+    for nm, m in blocked.items():
+        cause[nm] = cv.resize(m.astype(np.uint8), (img.shape[1], img.shape[0]), interpolation=cv.INTER_NEAREST) > 0
+        blk |= cause[nm]
     widths = expected_width_px(ground, [(x0 + x1) / 2, (y0 + y1) / 2], n_dir, up)
     ths = np.array([w[0] for w in widths])
+    soft_near = None
+    if soft_wires:
+        # wires for the soft check: the wire layer / class, plus thin dark lines in the photo itself (overhead wires
+        # and their shadows that the layer misses): darker than both sides at the strip width and than the pavement
+        wire = cause.get('wire', np.zeros(img.shape[:2], bool)) | dark_lines(L, widths, background(L, blk, 40 * up))
+        reach = int(np.ceil(max(wp / 2 + 1.6 + .25 * wp / 2 for _, wp in widths))) + 2   # widest side offset + 2 px
+        soft_near = cv.dilate(wire.astype(np.uint8), cv.getStructuringElement(cv.MORPH_ELLIPSE, (2 * reach + 1,) * 2)) > 0
+        out_wire = wire
+    else:
+        out_wire = None
     # filter responses within a kernel radius of the photo border are not trusted (reflected border = false strips)
     h, w = photo.shape[:2]; rad = int(np.ceil(max(wp for _, wp in widths))) + 6
     edge = np.zeros(img.shape[:2], bool)
@@ -134,10 +176,10 @@ def detect(photo, ground, roi, blocked, up=2, n_dir=16):
     if y0 == 0: edge[:rad, :] = True
     if x1 == w: edge[:, -rad:] = True
     if y1 == h: edge[-rad:, :] = True
-    out = dict(up=up, roi=roi, blocked=blk, widths=widths, border=edge)
+    out = dict(up=up, roi=roi, blocked=blk, blocked_cause=cause, widths=widths, border=edge, wire_soft=out_wire)
     bg_px = 40 * up      # pavement level window (photo px)
     for name, sig, gate in (('yellow', L + 1.0 * yel, -blu), ('blue', 2.0 * blu + .25 * L, blu)):
-        r, a = strip_response(sig, widths, background(sig, blk, bg_px))
+        r, a, rs = strip_response(sig, widths, background(sig, blk, bg_px), soft_near=soft_near)
         # colour gate: the strip must carry its colour against both sides (same direction and width)
         g = np.zeros_like(r)
         for i, (th, wpx) in enumerate(widths):
@@ -150,7 +192,12 @@ def detect(photo, ground, roi, blocked, up=2, n_dir=16):
         med = float(np.median(r[ok])) if ok.any() else 0.; mad = float(np.median(np.abs(r[ok] - med))) + 1e-3 if ok.any() else 1.
         z = (r - med) / (1.4826 * mad)
         z[blk | (r <= -500) | edge] = 0
-        out[name] = dict(resp=z.astype(np.float32), theta=ths[a].astype(np.float32), gate=g.astype(np.float32), raw=r)
+        zs = np.zeros_like(z)
+        if rs is not None:
+            sel = (r <= -500) & (rs > -1e8) & ~blk & ~edge
+            zs[sel] = ((rs[sel] - med) / (1.4826 * mad)).clip(0, None)
+        out[name] = dict(resp=z.astype(np.float32), theta=ths[a].astype(np.float32), gate=g.astype(np.float32), raw=r,
+                         resp_soft=zs.astype(np.float32))
     return out
 
 

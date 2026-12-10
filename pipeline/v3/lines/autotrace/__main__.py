@@ -18,7 +18,7 @@ from shapely.geometry import LineString, box as sbox
 
 from ..natural.ground import Ground
 from ..natural.render import read_map
-from . import grade as gr, paint, shape as sh
+from . import grade as gr, paint, shape as sh, trace as tr
 
 
 def dividers_in_box(path, box, margin=2.):
@@ -55,7 +55,8 @@ def run(a, log=print):
         ref = sh.PhotoRefiner(det, colour, ground, z_min=a.low)
         best, r_best, hist = gr.loop(L, td, colour, priors, a.rounds, a.bar, a.low, log, ref)
         results[colour] = dict(trace=best, best_round=r_best, history=hist, layers=L)
-    return dict(photo=photo, ground=ground, roi=roi, det=det, td=td, priors=priors, results=results, box=box, lot_share=lot_share)
+    return dict(photo=photo, ground=ground, roi=roi, det=det, td=td, priors=priors, results=results, box=box, lot_share=lot_share,
+                seconds=time.time() - t0)
 
 
 def mark_json(m, ground):
@@ -77,6 +78,7 @@ def mark_json(m, ground):
 def save(R, a, log=print):
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     doc = dict(name=a.name, box=list(R['box']), photo=str(a.photo), camera=str(a.camera), roi=[int(v) for v in R['roi']],
+               fixes=sorted(tr.FIXES), seconds=round(R.get('seconds', 0.), 1),
                res_ft=a.res, bars=dict(base=a.bar, lower=a.low), lot_share_of_roi=R.get('lot_share'), dividers_in=[p.round(3).tolist() for p in R['priors']],
                passes={})
     for colour, r in R['results'].items():
@@ -86,7 +88,7 @@ def save(R, a, log=print):
         for h, row in zip(r['history'], rounds):
             row['marks'] = [mark_json(m, R['ground']) for m in h['_marks'] if m['kind'] in gr.ZONE and gr.drawn(m)]
         doc['passes'][colour] = dict(
-            best_round=r['best_round'], rounds=rounds, family_angle=t['family_angle'],
+            best_round=r['best_round'], rounds=rounds, family_angle=t['family_angle'], junctions=t.get('junctions', []),
             parts=[dict(poly=np.asarray(p.exterior.coords).round(3).tolist(), area_ft2=round(p.area, 1)) for p in t['parts']],
             marks=[dict(mark_json(m, R['ground']), drawn=gr.drawn(m)) for m in t['marks']])
     (out / 'trace.json').write_text(json.dumps(doc, indent=1, default=lambda o: o.item() if hasattr(o, 'item') else str(o)))
@@ -104,7 +106,10 @@ def main(argv=None):
     p.add_argument('--rounds', type=int, default=8); p.add_argument('--res', type=float, default=.05)
     p.add_argument('--bar', type=float, default=6.0, help='paint z bar'); p.add_argument('--low', type=float, default=3.5, help='lower bar when looking harder')
     p.add_argument('--no-pictures', action='store_true')
+    p.add_argument('--fixes', default=','.join(tr.DEFAULT_FIXES),
+                   help=f'RE-061 tracer fixes to use, comma list of {",".join(tr.ALL_FIXES)} (or "none")')
     a = p.parse_args(argv)
+    tr.FIXES.clear(); tr.FIXES.update(f for f in a.fixes.split(',') if f in tr.ALL_FIXES)
     R = run(a); doc = save(R, a)
     if not a.no_pictures:
         from . import pictures

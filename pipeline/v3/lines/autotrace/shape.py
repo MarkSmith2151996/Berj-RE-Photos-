@@ -53,12 +53,17 @@ def ground_layers(det, colour, ground, td, photo_shape):
     up, roi = det['up'], det['roi']; d = det[colour]
     k = np.ones((3, 3), np.uint8)
     z = td.warp(cv.dilate(d['resp'], k), ground, roi, up)
+    zs = d.get('resp_soft')
+    z_soft = td.warp(cv.dilate(zs, k), ground, roi, up) if zs is not None else np.zeros_like(z)
     gate = td.warp(d['gate'], ground, roi, up)
     shade = td.warp(((d['raw'] <= -500) & ~det['blocked']).astype(np.uint8) * 255, ground, roi, up, cv.INTER_NEAREST) > 0
     blk = td.warp(det['blocked'].astype(np.uint8) * 255, ground, roi, up, cv.INTER_NEAREST) > 0
     inside = td.warp((~det['border']).astype(np.uint8) * 255, ground, roi, up, cv.INTER_NEAREST, 0) > 0
     # the ROI is clipped to the photo, so `inside` is also "inside the photo"
-    return dict(z=z, gate=gate, shade=shade & ~blk, blocked=blk, out=~inside)
+    # what hides the ground, per cause (pole and other standing objects, wires, vehicles), for the hidden-end rule
+    cause = {nm: td.warp(m.astype(np.uint8) * 255, ground, roi, up, cv.INTER_NEAREST) > 0
+             for nm, m in det.get('blocked_cause', {}).items()}
+    return dict(z=z, z_soft=z_soft, gate=gate, shade=shade & ~blk, blocked=blk, out=~inside, cause=cause)
 
 
 def paint_px(L, bar, colour):
@@ -162,7 +167,11 @@ class PhotoRefiner:
 
     def __init__(self, det, colour, ground, reach_px=5.0, z_min=3.5):
         self.z = det[colour]['resp']; self.th = det[colour]['theta']; self.up = det['up']; self.roi = det['roi']; self.g = ground
+        zs = det[colour].get('resp_soft')
+        self.z_soft = np.maximum(self.z, zs) if zs is not None else self.z
         self.reach = reach_px * self.up; self.z_min = z_min
+        # strip width (upsampled photo px) in the widest direction: two strips closer than this are one blob
+        self.strip_px = float(max(w for _, w in det.get('widths', [(0, 2. * self.up)])))
 
     def to_img(self, gpts):
         p = self.g.to_photo(gpts); return (p - [self.roi[0], self.roi[1]]) * self.up
@@ -170,19 +179,33 @@ class PhotoRefiner:
     def to_ground(self, ipts):
         return self.g.to_ground(np.asarray(ipts, float) / self.up + [self.roi[0], self.roi[1]])
 
-    def peaks(self, a, b, gate=False):
-        """Sub-pixel peak points (image px) and their response along ground segment a-b."""
+    def peaks(self, a, b, gate=False, soft=False, others=()):
+        """Sub-pixel peak points (image px) and their response along ground segment a-b.
+
+        soft: the line is predicted, so the soft response next to wires counts (RE-061).
+        others: ground segments of lines meeting this one at an acute angle (RE-061). Where another such line runs
+        within a strip width plus the search reach, the two strips merge into one blob; there a sample counts for this
+        line only when its strip direction is closer to this line's direction than to the other line's."""
         pa, pb = self.to_img([a, b]); L_ = np.linalg.norm(pb - pa)
         if L_ < 4: return np.zeros((0, 2)), np.zeros(0)
         d = (pb - pa) / L_; n = np.array([-d[1], d[0]])
         t = np.arange(0, L_ + 1e-9, 1.0); o = np.arange(-self.reach, self.reach + 1e-9, .5)
         P = pa + t[:, None, None] * d + o[None, :, None] * n
         mx, my = P[..., 0].astype(np.float32), P[..., 1].astype(np.float32)
-        v = cv.remap(self.z, mx, my, cv.INTER_LINEAR, borderMode=cv.BORDER_CONSTANT, borderValue=0)
+        v = cv.remap(self.z_soft if soft else self.z, mx, my, cv.INTER_LINEAR, borderMode=cv.BORDER_CONSTANT, borderValue=0)
         # only strips running along the line count (a stripe crossing an edge is not the edge)
         th = cv.remap(self.th, mx, my, cv.INTER_NEAREST, borderMode=cv.BORDER_CONSTANT, borderValue=0)
+        lt = np.arctan2(d[1], d[0])
         if gate:
-            lt = np.arctan2(d[1], d[0]); v = np.where(np.abs(np.cos(th - lt)) >= np.cos(np.radians(22)), v, 0)
+            v = np.where(np.abs(np.cos(th - lt)) >= np.cos(np.radians(22)), v, 0)
+        for oa, ob in others:
+            qa, qb = self.to_img([oa, ob]); lq = np.linalg.norm(qb - qa)
+            if lq < 1e-6: continue
+            e = (qb - qa) / lq; en = np.array([-e[1], e[0]])
+            dist = np.abs((P - qa) @ en)                                 # sample distance to the other line
+            near = dist <= self.strip_px + self.reach
+            mine = np.abs(np.cos(th - lt)) > np.abs(np.cos(th - np.arctan2(e[1], e[0])))
+            v = np.where(near & ~mine, 0, v)
         j = np.argmax(v, axis=1); vm = v[np.arange(len(t)), j]
         jj = np.clip(j, 1, len(o) - 2); y0, y1, y2 = v[np.arange(len(t)), jj - 1], v[np.arange(len(t)), jj], v[np.arange(len(t)), jj + 1]
         den = y0 - 2 * y1 + y2; sub = (.5 * (y0 - y2) / np.where(np.abs(den) > 1e-6, den, 1.)).clip(-1, 1) * (np.abs(den) > 1e-6)
@@ -190,18 +213,19 @@ class PhotoRefiner:
         ok = (vm > self.z_min) & (j > 0) & (j < len(o) - 1)
         return (pa + t[:, None] * d + off[:, None] * n)[ok], vm[ok]
 
-    def refine(self, ln, iters=2, z_min=None, gate=False):
-        """`gate`: only strips running along the line count (a stripe crossing an edge is not the edge)."""
+    def refine(self, ln, iters=2, z_min=None, gate=False, soft=False, others=()):
+        """`gate`: only strips running along the line count (a stripe crossing an edge is not the edge). `soft`,
+        `others`: see `peaks`."""
         a, b = ln.ends(); zm0 = self.z_min
         if z_min is not None: self.z_min = z_min
         try:
-            return self._refine(ln, a, b, iters, gate)
+            return self._refine(ln, a, b, iters, gate, soft, others)
         finally:
             self.z_min = zm0
 
-    def _refine(self, ln, a, b, iters, gate=False):
+    def _refine(self, ln, a, b, iters, gate=False, soft=False, others=()):
         for _ in range(iters):
-            q, w = self.peaks(a, b, gate)
+            q, w = self.peaks(a, b, gate, soft, others)
             if len(q) < 6: return ln
             for _k in range(2):                       # robust: drop peaks off the fitted line
                 c = (w[:, None] * q).sum(0) / w.sum(); cov = ((q - c) * w[:, None]).T @ (q - c) / w.sum()
@@ -226,8 +250,12 @@ def own_offset(ln, other, pts, band=.35):
 
 # ---------------------------------------------------------------- sampling marks against the layers
 
-def sample_status(L, td, a, b, bar, low, colour, band=BAND_FT):
-    """Per-sample status along segment a-b: 2 paint, 1 weak (lower bar only), 0 bare, -1 hidden, -2 out."""
+def sample_status(L, td, a, b, bar, low, colour, band=BAND_FT, soft=False, with_blocked=False):
+    """Per-sample status along segment a-b: 2 paint, 1 weak (lower bar only), 0 bare, -1 hidden, -2 out.
+
+    soft: the segment is a predicted line (an extended outline side or a stripe line), so paint next to a wire counts
+    when its own strip test passes on the side away from the wire (RE-061). with_blocked: also return, per sample,
+    whether a standing object, wire or vehicle covers the centre line (the hidden-end rule)."""
     a = np.asarray(a, float); b = np.asarray(b, float); ln = np.linalg.norm(b - a)
     n = max(2, int(np.ceil(ln / STEP_FT)) + 1); t = np.linspace(0, 1, n)
     pts = a + np.outer(t, b - a); d = (b - a) / max(ln, 1e-9); nr = np.array([-d[1], d[0]])
@@ -238,14 +266,18 @@ def sample_status(L, td, a, b, bar, low, colour, band=BAND_FT):
     pc = np.clip(px, 0, [td.w - 1, td.h - 1])
     get = lambda img: np.where(okp, img[pc[:, 1], pc[:, 0]], 0).reshape(n, len(offs))
     gmin = -6.0 if colour == 'yellow' else 6.0
-    z = get(L['z']) * (get(L['gate']) > gmin)
+    zl = get(L['z'])
+    if soft and 'z_soft' in L: zl = np.maximum(zl, get(L['z_soft']))
+    z = zl * (get(L['gate']) > gmin)
     zc = z.max(axis=1)
     # hidden / out are judged on the centre line (a narrow blocker such as a wire hides only where it crosses)
     mid = len(offs) // 2
-    hid = get(L['blocked'])[:, mid].astype(bool) | get(L['shade'])[:, mid].astype(bool)
+    blk = get(L['blocked'])[:, mid].astype(bool)
+    hid = blk | get(L['shade'])[:, mid].astype(bool)
     out = get(L['out'])[:, mid].astype(bool) | ~okp.reshape(n, len(offs))[:, mid]
     st = np.where(zc > bar, 2, np.where(zc > low, 1, 0))
     st = np.where(hid & (st < 2), -1, st); st = np.where(out, -2, st)
+    if with_blocked: return pts, st, blk
     return pts, st
 
 

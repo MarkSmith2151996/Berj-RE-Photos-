@@ -12,22 +12,44 @@ from . import shape as sh
 
 LABEL = {2: 'paint', 1: 'weak', 0: 'bare', -1: 'hidden', -2: 'out'}
 
+# RE-061 fixes, each switchable for the regression check (`--fixes`): soft wire check along predicted lines, direction
+# separation at acute tips, one least-squares meeting point where three or more lines meet, hidden-end rule.
+# Default on: tips and hidden_ends. soft_wires and junctions made the Z2 regression worse (RE-061 report: soft wires let
+# a 10.6 ft wire-fringe line count as a painted edge, 1 -> 3 false marks; the single junction point lands between the
+# two separate painted corners at the split point, median end error 4.6 -> 7.6 in), so they are off unless asked for.
+ALL_FIXES = ('soft_wires', 'tips', 'junctions', 'hidden_ends')
+DEFAULT_FIXES = ('tips', 'hidden_ends')
+FIXES = set(DEFAULT_FIXES)
+TIP_DEG = 45.        # two outline lines meeting at a photo angle under this can merge into one blob near their corner
+END_FT = .5          # shortest last stretch looked at by the hidden-end rule
+
 
 def new_state(bar=6.0, low=3.5):
     return dict(bar=bar, low=low, lower=set(), seeds=[], trim=set(), drop_ctx=set(), refit_edges=False, round=0)
 
 
 def _mark(kind, a, b, L, td, st_bar, st_low, colour, part=None, lower=False, **kw):
-    pts, st = sh.sample_status(L, td, a, b, st_bar, st_low, colour)
+    soft = 'soft_wires' in FIXES and kind in ('edge', 'divider', 'stripe')      # zone marks are predicted lines
+    pts, st, blk = sh.sample_status(L, td, a, b, st_bar, st_low, colour, soft=soft, with_blocked=True)
     if not lower: st = np.where(st == 1, 0, st)          # weak paint counts only where the loop looks harder
     m = dict(kind=kind, part=part, a=np.asarray(a, float), b=np.asarray(b, float), status=st, **kw)
-    m['ends'] = [_end_status(st[:4]), _end_status(st[::-1][:4])]
+    m['ends'] = [_end_status(st, blk), _end_status(st[::-1], blk[::-1])]
     return m
 
 
-def _end_status(st):
-    if (st == -2).any() and not (st >= 1).any(): return 'hidden'      # runs out of the photo
-    if (st[:2] == -1).all() or (st[:2] == -2).all(): return 'hidden'
+def _end_status(st, blk=None):
+    """'hidden' or 'visible' for the end at index 0 of the per-sample status `st`.
+
+    RE-059: hidden when the end runs out of the photo or its first two samples are hidden. RE-061 hidden-end rule:
+    also hidden when the end's last stretch (from the end to the first painted sample, at least END_FT long) lies
+    partly under a standing object (pole), a wire or a vehicle layer (`blk`)."""
+    s4 = st[:4]
+    if (s4 == -2).any() and not (s4 >= 1).any(): return 'hidden'      # runs out of the photo
+    if (s4[:2] == -1).all() or (s4[:2] == -2).all(): return 'hidden'
+    if blk is not None and 'hidden_ends' in FIXES and len(st):
+        painted = np.nonzero(st >= 1)[0]
+        n = max(int(round(END_FT / sh.STEP_FT)), int(painted[0]) if len(painted) else len(st))
+        if blk[:n].any(): return 'hidden'
     return 'visible'
 
 
@@ -47,7 +69,10 @@ def trace(L, td, colour, state, priors=(), refiner=None):
     for ln in lines:
         _, st = sh.sample_status(L, td, *ln.ends(), bar, low, colour); ln.painted = float((st == 2).sum() * sh.STEP_FT)
     lines = [ln for ln in lines if ln.painted >= 1.0]
-    fam_ang, fam = sh.stripe_family(lines)
+    known = state.get('known')
+    for ln in lines: ln.known = bool(known) and is_known(ln, known)
+    # known lines (stall-row lines placed from the aerial trace, RE-061) may be outline sides but never stripes
+    fam_ang, fam = sh.stripe_family([ln for ln in lines if not ln.known])
     fam_ids = {id(m) for m in fam}
     # outline candidates: not parallel to the stripes, enough paint; near-duplicates merged (keep the better painted)
     cand = sorted([ln for ln in lines if id(ln) not in fam_ids and ln.painted >= 3.0 and ln.painted >= .45 * ln.length()
@@ -69,8 +94,9 @@ def trace(L, td, colour, state, priors=(), refiner=None):
             else: sh.refine_line(dup, pts, wts)
     for pr in priors:
         ln = sh.snap_prior(pr, lines, box=td.box)
+        if ln.src == 'divider_prior' and state.get('snap_only'): continue    # a prior is only kept on its paint
         if ln not in outline: outline.append(ln)
-    out = dict(family_angle=fam_ang, n_family=len(fam), lines=lines, outline=outline, parts=[], marks=[])
+    out = dict(family_angle=fam_ang, n_family=len(fam), lines=lines, outline=outline, parts=[], marks=[], junctions=[])
     if fam_ang is None: return out
     # family paint: base-bar paint near the family lines
     import cv2 as cv
@@ -82,6 +108,9 @@ def trace(L, td, colour, state, priors=(), refiner=None):
             cv.line(FPu, tuple(int(v) for v in pa), tuple(int(v) for v in pb), 1, th)
     FP = (FPu > 0) & P
     parts = build_parts(outline, FP, L, td, bar, low, colour)
+    if refiner is not None and parts and FIXES & {'tips', 'junctions'}:
+        out['junctions'] = tidy_corners(outline, parts, refiner, td)
+        parts = build_parts(outline, FP, L, td, bar, low, colour)
     if state.get('refit_edges') and refiner is not None and parts:
         # look harder along the predicted outline: each line that forms a part side is re-measured on the photo along
         # the whole side at the lower bar (faint or wire-crossed edges), then the parts are rebuilt
@@ -93,8 +122,12 @@ def trace(L, td, colour, state, priors=(), refiner=None):
                     if max(abs((a_ - ln.p) @ ln.n), abs((b_ - ln.p) @ ln.n)) < .05 and np.linalg.norm(b_ - a_) > 1.:
                         ext += [float((a_ - ln.p) @ ln.d), float((b_ - ln.p) @ ln.d)]
             if ext:
-                ln.t0, ln.t1 = min(ext), max(ext); refiner.refine(ln, iters=4, z_min=low, gate=True); ln.refit = True
+                ln.t0, ln.t1 = min(ext), max(ext)
+                refiner.refine(ln, iters=4, z_min=low, gate=True, soft='soft_wires' in FIXES); ln.refit = True
         parts = build_parts(outline, FP, L, td, bar, low, colour)
+        if parts and FIXES & {'tips', 'junctions'}:
+            out['junctions'] = tidy_corners(outline, parts, refiner, td, iters=4, z_min=low, gate=True)
+            parts = build_parts(outline, FP, L, td, bar, low, colour)
     out['parts'] = parts
     # outline edges of each part (sides shared by two parts are the divider: drawn once)
     marks = []; seen_div = []
@@ -154,6 +187,127 @@ def trace(L, td, colour, state, priors=(), refiner=None):
     return out
 
 
+def is_known(ln, known):
+    """Does detected line `ln` lie on a known line? `known`: dict(segs=[[a, b], ...] ground ft, tol_ft, ang_deg). Same
+    direction within ang_deg, both ends of its span within tol_ft of the known line, and its span overlapping the
+    known segment (grown by tol_ft)."""
+    e = ln.ends()
+    for a, b in known['segs']:
+        a = np.asarray(a, float); b = np.asarray(b, float); d = b - a; L_ = np.linalg.norm(d)
+        if L_ < 1e-6: continue
+        u = d / L_; ang = np.degrees(np.arctan2(u[1], u[0])) % 180
+        if sh.adiff(ang, ln.angle) > known['ang_deg']: continue
+        nr = np.array([-u[1], u[0]])
+        if np.abs((e - a) @ nr).max() > known['tol_ft']: continue
+        t = (e - a) @ u
+        if t.max() < -known['tol_ft'] or t.min() > L_ + known['tol_ft']: continue
+        return True
+    return False
+
+
+def _corners(parts, outline, tol=.05):
+    """Part vertices with the outline lines through them."""
+    out = []
+    for poly in parts:
+        for v in np.asarray(poly.exterior.coords)[:-1]:
+            ls = [ln for ln in outline if abs((v - ln.p) @ ln.n) < tol]
+            if len(ls) >= 2: out.append((v, ls))
+    return out
+
+
+def _photo_line(ln, refiner):
+    """(point, unit direction, unit normal) of an outline line in photo px (image of the ground line)."""
+    pa, pb = refiner.g.to_photo(ln.at([ln.t0, ln.t1])) if ln.t1 - ln.t0 > 1e-6 else refiner.g.to_photo(ln.at([0, 1]))
+    d = (pb - pa) / max(np.linalg.norm(pb - pa), 1e-9)
+    return pa, d, np.array([-d[1], d[0]])
+
+
+def tidy_corners(outline, parts, refiner, td, **refine_kw):
+    """RE-061: clean tips and junctions of the outline before the parts are rebuilt. Changes the outline lines in place
+    and returns the junctions it solved.
+
+    1. Acute tips: two lines meeting at a part corner at a photo angle under TIP_DEG are re-measured with each other
+       as a separator (`PhotoRefiner.peaks(others=...)`), so paint where their strips merge is shared out by strip
+       direction instead of pulling both lines.
+    2. Junctions: where three or more outline lines pass within one strip width (photo px, from the camera map at
+       that point) of a common point, the point is solved as one least-squares intersection in photo px and every
+       line is turned to pass through it (about its other junction when it has one, else about the middle of its
+       measured span), so the arrangement has one corner there instead of short false sides.
+    """
+    if 'tips' in FIXES:
+        sep = {}
+        for v, ls in _corners(parts, outline):
+            for i in range(len(ls)):
+                for j in range(i + 1, len(ls)):
+                    _, di, _ = _photo_line(ls[i], refiner); _, dj, _ = _photo_line(ls[j], refiner)
+                    if np.degrees(np.arccos(min(1., abs(di @ dj)))) < TIP_DEG:
+                        sep.setdefault(id(ls[i]), (ls[i], []))[1].append(ls[j])
+                        sep.setdefault(id(ls[j]), (ls[j], []))[1].append(ls[i])
+        for ln, others in sep.values():
+            refiner.refine(ln, others=[o.at([o.t0, o.t1]) for o in others], **refine_kw)
+    junctions = []
+    if 'junctions' not in FIXES or len(outline) < 3: return junctions
+    from .paint import expected_width_px
+    P = {id(ln): _photo_line(ln, refiner) for ln in outline}
+    corners = _corners(parts, outline)
+    # distinct corners (shared corners of neighbouring parts count once)
+    uniq = []
+    for v, ls in corners:
+        if not any(np.linalg.norm(v - u) < 1e-6 for u, _ in uniq): uniq.append((v, ls))
+
+    def meet(lines):
+        """Least-squares meeting point (photo px) of `lines` and whether every one passes within a strip width."""
+        N = np.array([P[id(l)][2] for l in lines]); c = np.array([P[id(l)][2] @ P[id(l)][0] for l in lines])
+        X = np.linalg.lstsq(N, c, rcond=None)[0]
+        if np.linalg.matrix_rank(N, tol=1e-3) < 2: return X, False, 0.
+        tol = max(w for _, w in expected_width_px(refiner.g, X, 16, 1))      # one strip width, photo px
+        return X, bool(max(abs((X - P[id(l)][0]) @ P[id(l)][2]) for l in lines) <= tol), tol
+
+    # two part corners that share a line are one junction when all their lines meet within a strip width
+    par = list(range(len(uniq)))
+    find = lambda i: i if par[i] == i else find(par[i])
+    for i in range(len(uniq)):
+        for j in range(i + 1, len(uniq)):
+            li, lj = uniq[i][1], uniq[j][1]
+            if not any(a is b for a in li for b in lj): continue
+            ls = list({id(l): l for l in li + lj}.values())
+            if len(ls) >= 3 and meet(ls)[1]: par[find(i)] = find(j)
+    groups = {}
+    for i in range(len(uniq)): groups.setdefault(find(i), []).append(i)
+    seen = []
+    for g_ in groups.values():
+        if len(g_) < 2: continue
+        ls = list({id(l): l for i in g_ for l in uniq[i][1]}.values())
+        X, ok, tol = meet(ls)
+        if ok: seen.append(([outline.index(l) for l in ls], X, tol))
+    if not seen: return junctions
+    through = {}
+    for mem, X, tol in seen:
+        g = refiner.g.to_ground([X])[0]
+        junctions.append(dict(ground=g.round(3).tolist(), photo=X.round(1).tolist(), lines=len(mem), tol_px=round(tol, 2)))
+        for k in mem: through.setdefault(k, []).append(X)
+    for k, Xs in through.items():
+        ln = outline[k]; pa, d, n = P[id(ln)]
+        if len(Xs) >= 2:
+            q = np.array(Xs); c = q.mean(axis=0); u = np.linalg.svd(q - c)[2][0]
+        else:
+            c = Xs[0]; ends_ph = refiner.g.to_photo(ln.at([ln.t0, ln.t1])); s_ = (ends_ph - c) @ d
+            if s_.min() < 0 < s_.max() and np.abs(s_).min() > .25 * np.ptp(s_):
+                u = d                                   # the line runs on through the junction: shift it there
+            else:
+                u = ends_ph[int(np.argmax(np.abs(s_)))] - c     # it ends there: turn it about its far measured end
+                if np.linalg.norm(u) < 1e-6: continue
+                u = u / np.linalg.norm(u)
+        if u @ d < 0: u = -u
+        ga, gb = refiner.g.to_ground([c - 50 * u, c + 50 * u])
+        e0 = ln.at([ln.t0, ln.t1])
+        nl = sh.Line(ga, gb - ga, 0, np.linalg.norm(gb - ga), ln.src)
+        tt = (e0 - nl.p) @ nl.d
+        ln.p, ln.d, ln.t0, ln.t1 = nl.p, nl.d, float(tt.min()), float(tt.max())
+        ln.junction = True
+    return junctions
+
+
 def build_parts(outline, FP, L, td, bar, low, colour):
     """Zone parts from the outline arrangement: faces carrying stripe paint, merged across unpainted shared sides."""
     # faces of the outline arrangement that carry stripe paint
@@ -177,7 +331,7 @@ def build_parts(outline, FP, L, td, bar, low, colour):
             for gm in geoms:
                 if gm.length < .05: continue
                 c = np.asarray(gm.coords)
-                _, st = sh.sample_status(L, td, c[0], c[-1], bar, low, colour)
+                _, st = sh.sample_status(L, td, c[0], c[-1], bar, low, colour, soft='soft_wires' in FIXES)
                 painted += (st == 2).sum(); vis_n += (st >= 0).sum()
             if vis_n and painted / vis_n >= .4: splits.append((i, j, s))
             else: par[find(i)] = find(j)

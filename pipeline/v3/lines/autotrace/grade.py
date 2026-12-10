@@ -130,10 +130,12 @@ def diagnose(t, L, td, colour, state):
     return st, notes
 
 
-def loop(L, td, colour, priors=(), rounds=8, bar=6.0, low=3.5, log=print, refiner=None):
+def loop(L, td, colour, priors=(), rounds=8, bar=6.0, low=3.5, log=print, refiner=None, extra=None):
     """Trace, grade, fix, repeat. A round whose self-grade F falls below the best so far is undone: the changes
-    that led to it are banned and the next proposal is made from the best round instead."""
+    that led to it are banned and the next proposal is made from the best round instead. `extra`: fixed state for
+    every round (RE-061: `known` lines that are never stripes, `snap_only` priors)."""
     state = tr.new_state(bar, low); state['banned'] = set(); hist = []; best = None
+    if extra: state.update(extra)
     for r in range(1, rounds + 1):
         state['round'] = r
         t = tr.trace(L, td, colour, state, priors, refiner)
