@@ -271,3 +271,110 @@ Modules (`pipeline/v3/lines/natural/`):
 - **`review.py`**: regions, three crops each (boosted original with coordinate ticks, top-down view, result), six kinds of planted mistake kept out of their original's batch, type-aware scoring, the diagnostic overlay (solid = drawn from visible paint, dashed = aerial or neighbour fill, dotted = layout, red ring = open reviewer item) and before/after crops.
 
 Tests (synthetic, no client data): `python -m pytest pipeline/v3/lines/natural/test_natural.py`.
+
+## v22 method aerial tracer and its separate grader (RE-060)
+
+ChatGPT's Fraser v22 tracing method as one command that runs cold on any photo. It captures the
+overhead with `loop/aerial.capture` (county first, managed-Chrome Google backup; pixels stay in a
+temp folder), then runs Codex agent sessions (ChatGPT login, Python + image viewing) in the v22
+order. First a whole-lot inventory. Then coordinate-ticked 2-4x cards of every row, both row ends,
+building sides, zones and handicap groups, listed in `plan.json` and checked for coverage. Faint
+paint is read from colour-boosted views. The model reads endpoints and vertices; code draws,
+measures stripe grids and runs the handicap subroutine. After that come up to five
+inspect -> render -> compare -> correct rounds, and the round with the fewest check findings
+(then the best paint score) is kept.
+
+```bash
+PYTHONPATH=. python -m pipeline.v3.lines.v22method --photo /private/site/photo.jpg --out /private/site/v22m \
+  [--lot lot.png] [--cars cars.png] [--overhead /tmp/over] [--work /tmp/work] [--rounds 5] \
+  [--feedback-cmd "CMD {trace}"]          # optional scorer; only the numbers in its JSON reach the next round
+  [--review-pictures /private/review/dir] # pictures over the overhead (aerial pixels) go only here
+  [--handicap-google]                     # also rate Google satellite for the hatch (needs LINES_CHROME_CDP)
+# then place it on the drone photo (overlay only):
+PYTHONPATH=. python -m pipeline.v3.lines loop --photo photo.jpg --trace /private/site/v22m/trace.json \
+  --vision-limit 0 --out /private/site/v22m-loop [--daylight ...] [--lot ...]
+# grader (the only code that reads a reference trace such as v22):
+PYTHONPATH=. python -m pipeline.v3.lines.v22method.grade --help
+```
+
+Outputs in `--out`: `trace.json` (the `lines loop --trace` schema), `trace_v22method.json` (the same
+plus `groups`: each handicap group's parts (aisle and triangle parts carry `zone_id`, the id of the
+zone exported for them, so a reader scores them once, through the group), its one shared grid `{angle_deg, pitch_px, phase_px}`,
+clipped stripes and the structure hypotheses it compared), `rounds.json`, `evaluation_best.json`,
+`inventory.json`, `handicap_inputs.json`, and `topdown/` vector pictures (full lot and one crop per
+handicap group, on a dark ground: no aerial pixels in `--out`). The same pictures over the overhead
+go only to `--review-pictures` when given. `--out`, `--overhead`, `--work` and `--review-pictures`
+must be outside the repository.
+
+Modules (`pipeline/v3/lines/v22method/`):
+
+- **`views.py`**: the method's colour boosts: blue excess `B-(R+G)/2`, saturation x2.6 then contrast
+  x1.35, and a local B-R Gaussian residual (sigma in ground feet). Also thin-mark paint masks for
+  scoring. Every size is in feet and converted with the overhead's own ft/px.
+- **`geom.py`**: row frames (stall lines vertical, built from the row's own stall lines), the periodic
+  complex stripe-grid fit (mean-removed weights, coarse-to-fine angle/pitch, optional excluded
+  direction), phase-locked support of a fixed grid, and stripe clipping.
+- **`handicap.py`**: the handicap subroutine, ported in RE-060 amendment 2 from the v2.2 spec
+  (s13-17, s29, Appendix A) and its accessible-geometry scripts, as general code. It builds the row
+  frame, then finds the blue band from robust per-station profiles (median per station, sample
+  counts kept). It measures each half of the band, either side of the row spine, separately, with
+  half-level rise/fall edges. Cell edges come from thin-mark profiles. It compares the model's read
+  with one-label swaps, the read without its triangle (only when an aisle remains), a data-only
+  partition and a 'data by half' partition (when the two halves' bands differ by more than 1 ft),
+  all scored on one common domain. A structure with no striped part is never chosen (s29.2). Another
+  structure replaces the read only when four things hold. It wins by a margin over the whole group
+  and on both sets of held-out strips. Its grid passed the hatch checks. It does not unstripe
+  sizeable area the read's grid finds striped. And it does not stripe sizeable area its own grid
+  leaves unsupported. Otherwise the read stands and a flag says why. It fits ONE grid per group over exposed paint (hatchfit), never within 20 deg of
+  the stall-line direction, leaving out a stroke margin along every part edge. Stripes are clipped
+  across the full painted width (s17.7.3) to the striped parts minus the stall, and recorded with
+  index k and exposed/hidden parts (`stripe_records`). A group may carry the model's read of ONE
+  stripe (`"stripe": {"on": [[x,y],[x,y]], "next": [x,y]}`, read off `topdown` drone cards); the fit
+  then searches +-10 deg around it. The read gives the grid when no measured repeat passes the
+  checks; `grid.source` says which. Every evidence source x channel ('br' = signed B-R residual
+  with station medians removed and bright neutral pixels dropped; 'thin' = thin-mark weight) is
+  rated by the same checks. The strongest is kept (passing first, then held-out stripe/gap
+  contrast) and recorded in `evidence` (chosen source, channel, the whole table). Writes a
+  row-frame diagnostic picture.
+- **`hatchfit.py`**: the spec's Appendix A periodic fit. It is a least-squares fit
+  `z ~ a cos u + b sin u + c_part`: one phase shared by all parts, each part with its own mean level.
+  It searches an R2 surface over angle x pitch, refines the distinct optima, and keeps the
+  fundamental when a doubled pitch keeps real energy (narrow stripes have harmonics). Held-out
+  patches are alternate strips two pitches wide along the row: cross-predicted R2, phase agreement,
+  and stripe/gap contrast at the centres the other set predicts. It also checks half/double aliases
+  and Appendix A support (stripe centres against mid-gaps), and measures the background repeat
+  (strength = R2 / best R2 45-135 deg away). `rating()` = the method's checks: at least 2 repeats,
+  centres and held-out centres on paint, held-out phase within 0.25 pitch, held-out R2 > 0,
+  strength >= 1.5.
+- **`sources.py`**: hatch evidence on the overhead grid. The overhead itself; the drone photo through
+  `photoview` (used when the photo is at least as fine as the overhead there); and, with
+  `--handicap-google`, Google satellite around each group. The parent process captures Google after
+  each agent session (the session sandbox has no network) through the managed Chrome at
+  `LINES_CHROME_CDP`, into the temp session folder. Captures are georeferenced, then shifted onto the
+  overhead by normalised cross-correlation of thin marks (applied only when the peak is clear of the
+  next one). The parent then reruns the handicap step for every group.
+- **`checks.py`**: the six built-in checks that stand in for Berj's corrections (no supported
+  striped zone erased; one grid per group, and no other striped zone on a group's paint; stalls
+  unstriped and not overlapped by striped parts; stripes across the aisle; wedge corners on paint;
+  nothing crossing a stall opening, roof or building) and the paint self-score. Stall openings come
+  from consecutive full-length stall lines that span the same depth (short stubs do not bound a
+  stall).
+- **`photoview.py`**: the drone photo on the overhead grid. It fits a ground-plane homography from
+  the session's own photo matches (RANSAC, 8 or more) and resamples a photo patch onto overhead
+  pixels for the `topdown` cards. Standing objects lean away from the drone; ground paint lines up
+  to a foot or two.
+- **`tools.py`**: the session's tool belt (`crop`, `overlay`, `rowframe`, `photo`, `topdown`, `plan`,
+  `fitgrid`, `handicap`, `check`, `snapshot`), run inside the session folder through a shim.
+- **`session.py`**: prompts (`METHOD.txt`), session folder set-up, rounds, keep-best, numbers-only
+  feedback filter. **`export.py`**: groups become `access_aisle` / `end_triangle` zones that carry the
+  group's one grid. **`capture.py`**, **`__main__.py`**.
+- **`grade/`**: the separate grader. It is the only code that reads v22; the tracer never imports it.
+  It registers v22's screenshot to the overhead (SIFT + RANSAC similarity, then a homography on the
+  inliers), replays v22's own `render.py` overlay, and scores stall lines, yellow wedges, handicap
+  groups (striped parts only) and sign zones per trace. Scores include matched/missing/extra,
+  endpoint/boundary error in feet, IoU, per-group stripe angle/spacing difference, marks on paint
+  and paint explained. `score.scores_only()` gives the numbers-only feedback a tracer may see between
+  rounds. `--pictures DIR` writes aerial-backed review pictures (private review repo only);
+  `--vectors-only` draws the same pictures on grey with no aerial pixels.
+
+Tests (synthetic): `python -m pytest pipeline/v3/lines/v22method/test_v22method.py pipeline/v3/lines/v22method/grade/test_grade.py`.
