@@ -428,6 +428,12 @@ def temporary_objects(run: Run, base: np.ndarray, focus: np.ndarray, standing: n
                 listed.append(dict(cls=kind, what=str(row.get('what', ''))[:120], listed_box=[x0 + x, y0 + y, x1 + x, y1 + y]))
         except (KeyError, TypeError, ValueError, IndexError):
             continue
+    rows = outline_objects(base, standing, first_id, listed)
+    dump(run.dir('masks') / 'objects.json', dict(detections=rows))
+    return rows, dict(searched=True, panels=len(images), listed=len(listed), outlined=len(rows), kinds=list(TEMPORARY))
+
+
+def outline_objects(base, standing, first_id, listed):
     rows, taken = [], np.zeros(base.shape[:2], bool)
     for found in listed:
         body = object_outline(base, found['listed_box'], standing) & ~taken     # the same object seen in two panels is one object
@@ -441,8 +447,83 @@ def temporary_objects(run: Run, base: np.ndarray, focus: np.ndarray, standing: n
         ys, xs = np.nonzero(body)
         rows.append(dict(found, id=first_id + len(rows), conf=1.0, box=[int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1],
                          polygon=contours[0].tolist(), parts=[q.tolist() for q in contours[1:] if cv.contourArea(q) >= 12]))
-    dump(run.dir('masks') / 'objects.json', dict(detections=rows))
-    return rows, dict(searched=True, panels=len(images), listed=len(listed), outlined=len(rows), kinds=list(TEMPORARY))
+    return rows
+
+
+def scene_plan(run: Run, shape: tuple[int, int]) -> dict:
+    from pipeline.v3 import scene
+
+    replay = run.reuse.get('scene_plan')
+    if replay:
+        judge = load(replay)
+    else:
+        root = run.dir('masks') / 'scene'
+        scene.run(run.photo, root / 'A', allow_launch=run.left('vision') > 0)
+        judge = scene.run(run.photo, root / 'B', daylight=run.base, previous=root / 'A/judge.json',
+                          allow_launch=run.left('vision') > 0)
+    h, w = shape
+    if (judge['pass'] != 'B' or judge['size'] != [w, h] or judge['source_sha256'] != scene.sha(run.photo)
+            or judge['target_sha256'] != scene.sha(run.base)):
+        raise StageError('scene plan must be pass B for these exact source/daylight frames')
+    original = judge['findings']
+    prior = {i for row in original for i in row['previous_ids']}
+    checked = scene.validate(original, (w, h), 'B', prior)
+    return dict(judge, findings=checked)
+
+
+def bind_scene(judge, rows, base, standing, street):
+    """Bind standing detections one-to-one; unmatched people/vehicles never get box cuts."""
+    def affinity(a, b):
+        x, y, r, t = a
+        l, u, s, v = b
+        overlap = max(0, min(r, s) - max(x, l)) * max(0, min(t, v) - max(y, u))
+        return overlap / ((r-x)*(t-y) + (s-l)*(v-u) - overlap)
+
+    bindings, listed, held = {}, [], []
+    surface = np.zeros(base.shape[:2], bool)
+    protect = np.zeros_like(surface)
+    removes = [r for r in judge['findings'] if r['outcome'] == 'remove']
+    for row in judge['findings']:
+        x, y, r, b = row['box']
+        # Broad condition/presentation rows are not pixel masks: they can include
+        # separately approved targets. Localized keeps and uncertain areas are protected.
+        if ((row['outcome'] in ('flag', 'leave', 'improve') and row['level'] == 'item')
+                or (row['outcome'] == 'flag' and row['level'] == 'area')):
+            protect[y:b, x:r] = True
+    edges = []
+    for row in removes:
+        x, y, r, b = row['box']
+        if row['shape'] in ('person', 'vehicle'):
+            for det in rows:
+                if (det['cls'] in PEOPLE) == (row['shape'] == 'person'):
+                    score = affinity(row['box'], det['box'])
+                    if score >= .20:
+                        edges.append((score, row['id'], det['id'], row))
+        elif row['shape'] == 'surface':
+            # Street segmentation independently limits any broad road surface box.
+            selected = street[y:b, x:r] & ~protect[y:b, x:r]
+            if selected.any():
+                surface[y:b, x:r] |= selected
+            else:
+                held.append(dict(finding=row['id'], reason='no unprotected street pixels in box'))
+        elif protect[y:b, x:r].mean() > .50:
+            held.append(dict(finding=row['id'], reason='removal overlaps a protected finding'))
+        else:
+            listed.append(dict(cls=row['kind'], what=row['what'], listed_box=row['box'], judge_id=row['id']))
+    used = set()
+    for _, key, det, row in sorted(edges, key=lambda item: (-item[0], item[1], item[2])):
+        if key not in used and det not in bindings:
+            bindings[det] = row
+            used.add(key)
+    for row in removes:
+        if row['shape'] in ('person', 'vehicle') and row['id'] not in used:
+            held.append(dict(finding=row['id'], reason='no matching detector outline'))
+    found = outline_objects(base, standing, 1 + max((r['id'] for r in rows), default=0), listed)
+    lookup = {r['id']: r for r in removes}
+    bindings.update({r['id']: lookup[r['judge_id']] for r in found})
+    held.extend(dict(finding=r['judge_id'], reason='no usable object outline') for r in listed
+                if r['judge_id'] not in {f['judge_id'] for f in found})
+    return found, bindings, surface, protect, held
 
 
 def foot_shadow(rgb: np.ndarray, body: np.ndarray, allowed: np.ndarray, lot: np.ndarray, reach: int,
@@ -546,11 +627,22 @@ def masks(run: Run) -> dict:
     footprint |= speck[labels] & closed
     lot = outline & ~grass
     temporary_stats = dict(searched=False, note='legacy thresholds: detector classes only')
-    if run.relative:
+    street = classes == CLASSES.index('street')
+    judge_on = str(run.options.get('judge', '1')) != '0'
+    bindings = {}
+    if judge_on:
+        judge = scene_plan(run, shape)
+        found, bindings, surface, protect, held = bind_scene(judge, rows, base, footprint & ~outline, street)
+        rows = rows + found
+        write_mask(folder / 'scene_surface.png', surface)
+        write_mask(folder / 'scene_protect.png', protect)
+        dump(folder / 'scene_plan.json', dict(judge, held=held))
+        dump(folder / 'objects.json', dict(detections=found))
+        temporary_stats = dict(judge=True, bound=len(bindings), surface_px=int(surface.sum()), held=held)
+    elif run.relative:
         found, temporary_stats = temporary_objects(run, base, dilate(footprint, 2 * reach), footprint & ~outline,
                                                    1 + max((r['id'] for r in rows), default=0))
         rows = rows + found
-    street = classes == CLASSES.index('street')
     walk = classes == CLASSES.index('concrete')
     ground_level = lot | walk
     to_ground = cv.distanceTransform((~ground_level).astype(np.uint8), cv.DIST_L2, 5)
@@ -581,7 +673,7 @@ def masks(run: Run) -> dict:
         ground = (CLASSES[int(np.bincount(classes[window][foot], minlength=7).argmax())] if foot.any()
                   else CLASSES[int(classes[gy, gx])])
         on_lot = foot_on >= .5 or body_on >= .4
-        kind = 'person' if row['cls'] in PEOPLE else 'object' if row['cls'] in TEMPORARY else 'vehicle'
+        kind = 'person' if row['cls'] in PEOPLE and 'judge_id' not in row else 'object' if 'judge_id' in row or row['cls'] in TEMPORARY else 'vehicle'
         # Off the pavement is not off the property: a storefront walk lies behind the lot, a public
         # sidewalk in front of it. The object counts as on the property when it stands at ground
         # level and the lot lies between it and the street.
@@ -607,7 +699,12 @@ def masks(run: Run) -> dict:
                             f'person off the lot (stands on {ground}): people are removed everywhere in the frame' if everywhere else
                             'detection sits on a building, not on pavement; left alone' if roof else
                             f'{kind} off the lot (stands on {ground}); left alone by default'),
-                    berj_call=not remove and not roof)
+                     berj_call=not remove and not roof)
+        if judge_on:
+            planned = bindings.get(row['id'])
+            item.update(decision='remove' if planned else 'keep', judge_id=planned['id'] if planned else None,
+                        reason=planned['reason'] if planned else 'not matched to a removal in the scene plan',
+                        berj_call=False)
         owner[window][body] = row['id']
         items.append(item)
 

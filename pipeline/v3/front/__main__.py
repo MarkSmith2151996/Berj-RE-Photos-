@@ -97,10 +97,12 @@ def main() -> int:
     p.add_argument('--daylight-raw', type=Path, help='Replay an existing daylight generation instead of calling the image tool')
     p.add_argument('--colormap', type=Path, help='Replay an existing colour map')
     p.add_argument('--plate', type=Path, help='Replay only: an existing cleared plate in the photo frame, cut into tiles')
+    p.add_argument('--scene-plan', type=Path, help='Reuse pass B judge.json bound to this raw photo and daylight frame')
     p.add_argument('--option', action='append', default=[], metavar='NAME=VALUE',
                    help='Stage option, e.g. clear_zoom=1.2, clear_max_tiles=4, outline_presets=fine,wide, detect_zoom=2')
     a = p.parse_args()
-    reuse = {k: v.resolve() for k, v in (('daylight_raw', a.daylight_raw), ('colormap', a.colormap), ('plate', a.plate)) if v}
+    reuse = {k: v.resolve() for k, v in (('daylight_raw', a.daylight_raw), ('colormap', a.colormap), ('plate', a.plate),
+                                         ('scene_plan', a.scene_plan)) if v}
     if any('=' not in item for item in a.option):
         p.error('--option takes NAME=VALUE')
     options = dict(item.split('=', 1) for item in a.option)

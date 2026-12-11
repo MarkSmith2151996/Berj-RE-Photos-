@@ -46,13 +46,16 @@
 - `input/fraser/`: RE-001 source and Berj target-look reference inputs.
 - The clean-slab tool (`pipeline/v3/slab`) is a staged, resumable command: each stage is a memory-capped subprocess that writes its own layer; review findings are stored in `work/adjustments.json` and replayed through the stages rather than painted on the result.
 - The front-half runner (`pipeline/v3/front`) calls the existing stages in order for any photo: daylight base, lot outline, masks, clear, condition and self-inspection. Every stage writes its own folder under a private `--out` folder outside the repository, `state.json` makes the run resumable, and pixel presets tuned on the 5280-wide Fraser photo are scaled to the photo (`--legacy-thresholds` replays them unscaled). It adds no method of its own; the glue it supplies is the on-lot decision per object, the paint mask, the tile layout and the keep mask.
+- The front half now defaults to a whole-photo scene judge on the raw and registered daylight frames. Its photo-bound final plan authorizes cleanup targets; `--option judge=0` replays the previous decision rules.
 - RE-062's screenshot replay keeps model-directed fitting and explicit rendering separate from parent-only grading; legacy handicap reconstruction is used only as an experimental control.
 - Two-view placement reuses the frozen replay and camera solve, then checks native drone paint in bounded ground boxes and exports review geometry with per-mark provenance.
+- The drone-only sector replay gives a cold Codex session each rectified crop and an oblique view of the same drone exposure. A separate parent comparison uses placed aerial geometry and the strip detector to audit matches without merging either trace.
 
 ## File Map
 
 - `pipeline/v3/lines/replay/{whole,place,nudge,pictures}.py`: stage whole-lot config B with native crops, register through the loop camera solve, preserve explicit vectors, gate drone nudges and produce review pictures.
 - `pipeline/v3/lines/place2/`: RE-068 bounded batch, group translations with holdout metrics, standing-object exclusion and source-tagged overlays. See its README for inputs and stages.
+- `pipeline/v3/lines/droneagent/`: `plan`, `stage` and `trace` prepare and run photo-only sectors; `compare.py` exports metric replay, match and strip ledgers, sector SVGs and review plates. See its README for commands.
 - `pipeline/v3/lines/replay/{session,render,review,evaluate,compare}.py`: stage evidence, draw explicit strokes and clipped grids, reveal source-first review views, validate local fixes, and grade both paths. `replay/` holds the blinded method and run inputs.
 - `pipeline/v3/lines/replay/audit.py`: read-only row auditor (`python -m pipeline.v3.lines.replay.audit [--loop] TRACE FLAGS.json`). Exports row fits and per-line flags; `--loop` adapts a v22method/loop trace in its native aerial frame. `test_audit.py` covers pitch, angle families, duplicates, zone intrusion, and scale/rotation.
 - `pipeline/v3/lines/replay/{focused,shape_pass,colour}.py`: retrace non-wedge zones with locked context, stage one blind shape review and source-gated repair, and measure paint colour against adjacent pavement in Lab. Replay Codex sessions use the project's Python interpreter explicitly.
@@ -74,6 +77,7 @@
 - `pipeline/v3/cleanslate/{outline,strip_fill,ground_features}.py` and `pipeline/v3/inspect/v3.py`: native typed outline/QA, bounded same-row fills, permanent-feature proposals and replay, and edge-band/feature inspection.
 - `pipeline/v3/outline/`: reusable lot outline runner, scaled line tool, grid tracer, meaning adjudication, controlled chooser and overlays. See its `TOOLS.md`.
 - `pipeline/v3/judge/`: reusable sector vote engine, outline preset, standalone CLI, guarded Codex backend, native repaint redo, and review sheets. See its `TOOLS.md`.
+- `pipeline/v3/scene/`: scene judge CLI, general listing principles, native coordinate cards, and private per-photo crop catalog. `pipeline/v3/TOOLS.md` documents standalone passes and front-half replay.
 - `pipeline/v3/lines/`: per-photo paint wipe, public county / Google Chrome capture, metric `templates.py`, `landmarks.py` pairing and registration, `template_fit.py` placement, `run_templates.py` orchestration, alpha renderer and paired pattern judge. See `pipeline/v3/lines/TOOLS.md`.
 - `pipeline/v3/lines/{camera,lattice,photo_first,photo_first_judge}.py`: fixed-intrinsics camera lock, bird’s-eye warp, discrete stall identity, short anchored chains, confidence overlays and top-down pattern ballots.
 - `pipeline/v3/lines/placement_v2/`: Fable round-2 photo-space fitting; own-paint relief selection, zone attachment, connected row templates, geometry checker, login-only crop reviewer and slab painter.
@@ -123,6 +127,8 @@
 
 ## Last 10 Changes
 
+- RE-070: added the whole-photo scene judge and linked its daylight plan to front-half masks and scoped clear. See shared `RE-070/report.md` for the blind grading and cleanup review.
+- RE-069: compared four independent drone sectors with the placed aerial trace. The sign's blue arc and bars and exposed centre-row fragments were recoverable. Far-sector coverage was weak; treat drone marks as candidate evidence, not an automatic merge. See shared `RE-069/report.md` and the private comparison plates.
 - RE-068: placed RE-067 on the Fraser drone photo with grouped autotrace; shared `RE-068/report.md`, `placed.json` and vector overlays accompany the private before/after photos.
 - RE-067: fixed the replay Codex Python toolbox and added a locked-geometry retrace, source-gated shape repair and measured paint colour. See shared `RE-067/report.md` and private `RE-067/` for the comparison.
 - RE-066: row-relative line audit, tested on RE-065 and Baldwin Commons. See shared `RE-066/report.md` for verdicts and v22 grading and private `RE-066/` for pictures.
@@ -187,6 +193,7 @@
 
 ## Known Issues
 
+- RE-070's Baldwin cleanup removed the passing van but still needs review for residual road marks, soft brick and disputed removal targets. The second judging round improved daylight outcome agreement from 18/29 to 25/30; it did not produce a second cleanup render.
 - RE-068 is an overlay feasibility test. Detector support is sparse under cars and wires and on faint or distant paint. The held-out errors cover only matched segments; grouped translation cannot fix wrong shapes or lengths, and the basic occlusion masks do not certify hidden paint.
 - The replay line auditor trusts the trace's row assignments and striped-zone outlines. A short zone intrusion, white label or shifted lattice slot can be valid paint. Treat flags as leads for image review, never as automatic deletions.
 - RE-060's `v22method` does not meet its Fraser pass bar. Handicap outlines reach IoU 0.48-0.55 against v22 (per-row cells where v22 draws one aisle through two rows); the centre group's spacing is 20% too fine when no source passes and the model's read sets it; stall-line ends are worse than RE-054 (median 0.71 vs 0.50 ft); hatched access areas tied to no stall row are filed as a handicap group (v22 calls them sign zones). The session lets the model write a group's grid directly (H1 and H4 in round 5 skipped the source rating); `hatchfit.support_stats` divides by a MAD spread that collapses on sparse thin-mark signals (no graded choice depended on it). The county aerial (0.18 ft/px) does not resolve handicap hatch; Google needs a managed Chrome session (`--handicap-google`). Proven on Fraser (graded) and Baldwin Commons (looked at only).

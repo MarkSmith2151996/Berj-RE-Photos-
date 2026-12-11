@@ -45,7 +45,13 @@ def regions(run: Run, late: bool = True) -> dict:
     # An object that stays (a pedestrian on the public sidewalk who overlaps the lot in the picture)
     # stays whole: its pixels are neither edited nor shown to the model.
     guard = dilate(m['kept_objects'], px(4, s, 3))
-    core = (lot | dilate(envelope, px(c.PRESET['edge'], s, 2))) & ~guard
+    planned = str(run.options.get('judge', '1')) != '0'
+    edge = px(c.PRESET['edge'], s, 2)
+    if planned:
+        guard |= mask(folder / 'scene_protect.png')
+        envelope = (envelope | mask(folder / 'scene_surface.png')) & ~guard
+        m['envelope'] = envelope
+    core = (dilate(envelope, edge) | (lot if not planned else False)) & ~guard
     ring = (m['grass'] | m['concrete']) & dilate(lot, px(170, s, 24)) & ~m['building']
     # What stands behind a removed object has to be rebuilt, so the model sees a band of everything
     # next to the edit region, walls included, about one vehicle high (a preset in pixels would be
@@ -57,7 +63,7 @@ def regions(run: Run, late: bool = True) -> dict:
     fixed = context & ~core & ~dilate(envelope, px(6, s, 2))
     # A painted line the outline cut through goes whole: the piece past the lot's edge is edited too,
     # one feather wide. What the model is shown does not change with it.
-    edit = core | (dilate(m['paint'] & ~lot, px(c.PRESET['edge'], s, 2)) & context & ~m['building'])
+    edit = core if planned else core | (dilate(m['paint'] & ~lot, edge) & context & ~m['building'])
     # Second choice of alignment landmarks for a tile with no border in view: pavement the
     # model was told to leave alone (outside every removal and paint mark).
     fixed_open = context & ~dilate(envelope, px(8, s, 3)) & ~dilate(m['paint'], px(4, s, 2))
@@ -67,7 +73,7 @@ def regions(run: Run, late: bool = True) -> dict:
     if late and along.exists():
         extra = mask(along)
         m['envelope'] = envelope | extra
-        edit = edit | (dilate(extra, px(c.PRESET['edge'], s, 2)) & context & ~m['building'])
+        edit = edit | (dilate(extra, edge) & context & ~m['building'] & ~guard)
     m.update(edit=edit, context=context, fixed=fixed, fixed_open=fixed_open, object_reach_px=reach,
              object_short_px=float(np.median(short)) if short else 0.0,
              object_area_px=float(np.median(areas)) if areas else 0.0)
@@ -545,6 +551,20 @@ def _plan(run: Run, folder: Path, edit: np.ndarray, s: float) -> list[tuple[int,
     return boxes
 
 
+def scene_prompt(plan: dict, frame: tuple) -> str:
+    x, y, r, b = frame
+    targets = []
+    for row in plan['findings']:
+        l, t, a, z = row['box']
+        if row['outcome'] == 'remove' and l < r and a > x and t < b and z > y:
+            targets.append(f"- {row['what'][:180]} at [{max(0,l-x)}, {max(0,t-y)}, {min(r,a)-x}, {min(b,z)-y}]")
+    return ('Retouch this daylight listing crop. The list below is the only approved removal list; '
+            'coordinates are pixels relative to this crop. Remove each listed distraction and its own shadow only. '
+            'Continue its immediate visible background faithfully, matching grain, color and lighting. Preserve '
+            'all unlisted content, fixtures, signs and text, property wear, pavement paint and non-target shadows. '
+            'Do not add or redraw features, change the framing, or alter the flat gray masked border.\n' + '\n'.join(targets))
+
+
 def clear(run: Run) -> dict:
     folder = run.dir('clear')
     base = image(run.base)
@@ -552,6 +572,21 @@ def clear(run: Run) -> dict:
     m = regions(run, late=False)
     for name in ('edit', 'context', 'fixed'):
         write_mask(folder / f'{name}.png', m[name])
+    plan = load(run.dir('masks') / 'scene_plan.json') if str(run.options.get('judge', '1')) != '0' else None
+    if plan is not None:
+        held = {r['finding'] for r in plan['held']}
+        plan['findings'] = [r for r in plan['findings'] if r['id'] not in held]
+    if not m['edit'].any() and plan is not None:
+        edge = px(c.PRESET['edge'], s, 2)
+        for name in ('plate', 'plate_first_pass', 'cleared', 'cleared_only'):
+            write(folder / f'{name}.png', base)
+        for name in ('covered', 'keep', 'gaps', 'went_along'):
+            write_mask(folder / f'{name}.png', m['edit'])
+        report = dict(tiles=0, aligned=0, blocked=[], uncovered_edit_px=0,
+                      changed_outside_edit=0, edge_feather_px=edge, edit_sha256=mask_sha(m['edit']))
+        dump(folder / 'alignment.json', {})
+        dump(folder / 'clear.json', report)
+        return report
     boxes = _plan(run, folder, m['edit'], s)
     attempts = int(run.options.get('clear_attempts', 2))
     tiles, stats = [], {}
@@ -562,7 +597,8 @@ def clear(run: Run) -> dict:
     most_moved = float(run.options.get('clear_fixtures_moved', .1))
     for index, box in enumerate(boxes, 1):
         key = f'T{index}'
-        job = _job(folder / 'generation', key, base, m, box, None if run.reuse.get('plate') else c.PROMPT_GENERAL)
+        prompt = scene_prompt(plan, c.frame_43(box)) if plan is not None else c.PROMPT_GENERAL
+        job = _job(folder / 'generation', key, base, m, box, None if run.reuse.get('plate') else prompt)
         frame = tuple(load(job / 'crop.json')['xyxy'])
         reference = image(job / 'input.png')
         # Registration limit in photo pixels: the photo-relative preset, but never finer than the
@@ -587,7 +623,7 @@ def clear(run: Run) -> dict:
                     break
                 else:
                     run.log(f'clear: generating {key} {attempt}')
-                    c.generate(job, attempt, prompt=c.PROMPT_GENERAL)
+                    c.generate(job, attempt, prompt=prompt)
             receipt = job / attempt / 'receipt.json'
             if not receipt.exists() or not load(receipt)['accepted']:
                 errors.append(f'{attempt}: generation not accepted')
@@ -736,6 +772,8 @@ def condition(run: Run) -> dict:
                     soft = np.clip(depth / max(2.0, .25 * length), 0, 1)
                     soft[part] = 1
                     alpha = np.minimum(alpha, np.uint8(soft * 255))
+                if str(run.options.get('judge', '1')) != '0':
+                    alpha = np.where(edit[cut], alpha, 0).astype(np.uint8)
                 stack.add(f"{row['id']} {row['type']}", rgb, alpha, origin=(l, t))
                 row.update(restored=True, gain=gain)
         row['present_new'] = presence(base[cut], stack.frame[cut], part, ring)
