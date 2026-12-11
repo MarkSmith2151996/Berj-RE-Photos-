@@ -1,0 +1,8 @@
+# Experiment inputs
+
+* B: original screenshot, `method.md`, `lessons.md`, `render.py`, its format/launch prompt, and the existing Python environment (NumPy, OpenCV, Shapely). Codex can write its own analysis and inspect images. No benchmark assets or other run results are supplied.
+* C: starts from byte-identical B geometry. Fresh reviewer per round; raw and boosted screenshot first, followed by separate reveal of shapes, physical lines, stripes and complete overlay after inventory. Fixer receives the candidate and localized corrections, source image, and renderer. Source-only numeric comparison is made outside both sessions. No benchmark feedback. Accept only an in-scope result whose whole-frame screenshot paint F-score does not drop; log both shares and the reviewer's verdict separately.
+* D: parent-side only; direct candidate versus the adapter into the existing county-frame reconstruction. No agent receives the conversion results.
+* A and the repeat were removed by amendment 2. The incomplete A workspace is retained in scratch and is not a scored configuration.
+
+The base text extracts the inventory, coordinate/colour views, accessible measurements and trial rendering loop. The historical correction policies were removed from the base text: retaining uncertain structures, parking versus exclusions, own-boundary placement, one grid across parts, finite physical endpoints and seams, open mouths, and separate pattern/shape approvals. Full-context viewing and parameter measurement remain base tools; neither dictates group topology or a preferred decision. The renderer supports arbitrary group/clip assignments without choosing them.
