@@ -53,6 +53,7 @@
 - `pipeline/v3/lines/replay/{whole,place,nudge,pictures}.py`: stage whole-lot config B with native crops, register through the loop camera solve, preserve explicit vectors, gate drone nudges and produce review pictures.
 - `pipeline/v3/lines/replay/{session,render,review,evaluate,compare}.py`: stage evidence, draw explicit strokes and clipped grids, reveal source-first review views, validate local fixes, and grade both paths. `replay/` holds the blinded method and run inputs.
 - `pipeline/v3/lines/replay/audit.py`: read-only row auditor (`python -m pipeline.v3.lines.replay.audit [--loop] TRACE FLAGS.json`). Exports row fits and per-line flags; `--loop` adapts a v22method/loop trace in its native aerial frame. `test_audit.py` covers pitch, angle families, duplicates, zone intrusion, and scale/rotation.
+- `pipeline/v3/lines/replay/{focused,shape_pass,colour}.py`: retrace non-wedge zones with locked context, stage one blind shape review and source-gated repair, and measure paint colour against adjacent pavement in Lab. Replay Codex sessions use the project's Python interpreter explicitly.
 - `pipeline/v3/run.py`, `config.yaml`, and `lane5/`: Fraser staged run, input provenance, masked candidate selection, golden-hour variants, layered delivery, private review and verification.
 - `pipeline/v3/lane5/review_run02.py`: full-lot review JPEGs, ranked native contact sheet, numbered overlay, per-item containment ledger and capped first-impression reviews.
 - `pipeline/v3/round3_review.py`, `pipeline/v3/geometry/rectify.py`, `pipeline/v3/skeleton/fit.py`: CPU-only round 3a replay, local ground and shadow estimation, source-supported paint and occlusion hypotheses.
@@ -120,6 +121,7 @@
 
 ## Last 10 Changes
 
+- RE-067: fixed the replay Codex Python toolbox and added a locked-geometry retrace, source-gated shape repair and measured paint colour. See shared `RE-067/report.md` and private `RE-067/` for the comparison.
 - RE-066: row-relative line audit, tested on RE-065 and Baldwin Commons. See shared `RE-066/report.md` for verdicts and v22 grading and private `RE-066/` for pictures.
 - RE-065: replay accepts `--effort xhigh` and `--model`. GPT-6.2-Astra found all 99 v22 stall marks but handicap outline IoU fell from .80 to .32 and the curved apron from .75 to .53. See private `RE-065/` and shared `RE-065/report.md`.
 - RE-064: ran config B on the full Fraser Google capture and transferred its explicit paint and stripe phase onto the clean slab. Review package: private `RE-064/` and shared `RE-064/report.md`.

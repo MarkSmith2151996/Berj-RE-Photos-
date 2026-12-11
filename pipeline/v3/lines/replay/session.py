@@ -1,8 +1,8 @@
 """Prepare isolated workspace inputs and call one subscription-backed Codex session."""
 import argparse
 import json
-import os
 from pathlib import Path
+from shlex import quote
 import shutil
 import sys
 
@@ -47,10 +47,17 @@ def run(work, source, config, candidate=None, review=None, timeout=3600, *, effo
 
 
 def launch(work, prompt, timeout, *, effort='high', model=None):
-    os.environ['PATH'] = str(Path(sys.executable).parent)+os.pathsep+os.environ['PATH']
-    os.environ.pop('PYTHONPATH',None)
+    # Codex login shells can reset PATH. Do not resolve the venv's Python symlink.
+    python = DOCS.parent / '.venv/bin/python'
+    if not python.is_file():
+        python = Path(sys.executable).absolute()
+    prompt = (f'For every Python command use `{quote(str(python))} -E` in place of '
+              '`python` or `python3`, including renderer examples. This is the local '
+              'toolbox; do not install packages.\n\n' + prompt)
+    (work/'prompt.txt').write_text(prompt)
     options = {} if model is None else {'model':model}
-    r=agent_session(work,[work/'source.png'],prompt,effort=effort,timeout=timeout,**options)
+    images = [p for p in [work/'source.png'] if p.is_file()]
+    r=agent_session(work,images,prompt,effort=effort,timeout=timeout,**options)
     (work/'receipt.json').write_text(json.dumps(r,indent=2))
     return r
 

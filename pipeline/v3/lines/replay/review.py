@@ -14,19 +14,21 @@ from .session import launch, run
 REVIEW = '''Independent source-first review of one parking-marking trace. Stay inside this workspace; no external material, network or subagents. First inspect source.png and boosted.png, including enlargements as needed, and write inventory.md with your independent observations and uncertainties before reading any geometry or overlay. The parent releases the candidate and four remaining views only when inventory.md exists. Then inspect the six views in order, separately: source.png, boosted.png, shapes.png, lines.png, stripes.png, full.png. Read candidate.json only after the views to identify exact feature IDs. Spend time on localized failures that matter: physical paint alignment and ends, missing/false lines, usable stall entrances, clip shape and stripe placement. Do not require a correction if the source is unresolvable. Write review.json with verdict (plain text), unresolved (array), corrections (array of objects each with marking, evidence, change, ids [exact existing record IDs permitted to change/delete, empty for addition], add_ids [exact new IDs allowed, empty if none], and keep [geometry to preserve]). If nothing needs fixing, return corrections: [].'''
 
 
-def review(work, source, candidate, timeout):
+def review(work, source, candidate, timeout, *, prompt=REVIEW, extras=None, effort='high', model=None):
     work.mkdir(mode=0o700)
     shutil.copyfile(source,work/'source.png')
     image = cv.imread(str(source)); cv.imwrite(str(work/'boosted.png'),boost(image))
-    (work/'prompt.txt').write_text(REVIEW)
     with ThreadPoolExecutor(1) as pool:
-        future = pool.submit(launch,work,REVIEW,timeout)
+        future = pool.submit(launch,work,prompt,timeout,effort=effort,model=model)
         while not future.done():
             if (work/'inventory.md').is_file() and (work/'inventory.md').stat().st_size:
                 geometry = json.loads(candidate.read_text())
                 for view in ('shapes','lines','stripes','full'):
                     cv.imwrite(str(work/(view+'.png')),render(image,geometry,view))
-                shutil.copyfile(candidate,work/'candidate.json')
+                for name, path in (extras or {}).items():
+                    shutil.copyfile(path, work/name)
+                shutil.copyfile(candidate,work/'candidate.pending')
+                (work/'candidate.pending').rename(work/'candidate.json')
                 break
             time.sleep(.25)
         receipt = future.result()
