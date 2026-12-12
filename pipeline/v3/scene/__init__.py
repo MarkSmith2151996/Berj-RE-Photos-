@@ -63,7 +63,7 @@ def photo(path: Path) -> Image.Image:
         return ImageOps.exif_transpose(image).convert('RGB')
 
 
-def validate(rows, size, stage, previous=()) -> list[dict]:
+def validate(rows, size, stage, previous=(), *, standalone_b=False) -> list[dict]:
     """Strict native boxes; every earlier finding must be reconsidered in B."""
     if not isinstance(rows, list):
         raise ValueError('findings must be a list')
@@ -87,9 +87,12 @@ def validate(rows, size, stage, previous=()) -> list[dict]:
                 raise ValueError(f'finding {i}: missing {field}')
         state, outcome = row.get('state'), row['outcome']
         ids = row.get('previous_ids', [])
+        if standalone_b and stage == 'B' and outcome == 'light fixed it' and state == 'newly visible' and ids == []:
+            # The raw comparison is evidence even without a prior ledger ID.
+            state = 'resolved by light'
         if state not in states[stage] or not isinstance(ids, list) or any(v not in previous for v in ids):
             raise ValueError(f'finding {i}: invalid state or previous IDs')
-        if stage == 'B' and (state in ('retained', 'resolved by light')) != bool(ids):
+        if stage == 'B' and (state == 'retained' or state == 'resolved by light' and not standalone_b) != bool(ids):
             raise ValueError(f'finding {i}: prior IDs must accompany retained or resolved rows')
         if (outcome == 'light fixed it') != (state == 'resolved by light') or (outcome == 'our mistake') != (state == 'introduced'):
             raise ValueError(f'finding {i}: state and outcome conflict')
@@ -184,14 +187,16 @@ def catalog(root: Path, im: Image.Image, ledger: dict) -> None:
 
 
 def run(source: Path, out: Path, *, daylight=None, previous=None, finished=None, catalog_root=CATALOG,
-        model=MODEL, timeout=900, allow_launch=True) -> dict:
+        model=MODEL, timeout=900, allow_launch=True, standalone_b=False, effort='xhigh') -> dict:
     """Run or replay one pass. The test key has no interface to this module."""
     out = Path(out).resolve()
     catalog_root = Path(catalog_root).resolve()
     if any(p == ROOT or ROOT in p.parents for p in (out, catalog_root)):
         raise ValueError('scene artifacts must be outside the source repository')
     stage = 'C' if finished else 'B' if daylight else 'A'
-    if (stage != 'A') != bool(previous) or (finished and not daylight):
+    if standalone_b and (stage != 'B' or previous):
+        raise ValueError('standalone B requires daylight without a prior ledger')
+    if (not standalone_b and (stage != 'A') != bool(previous)) or (finished and not daylight):
         raise ValueError('B requires A; C requires daylight, final image and B')
     target = Path(finished or daylight or source)
     raw_sha, target_sha = sha(source), sha(target)
@@ -206,6 +211,10 @@ def run(source: Path, out: Path, *, daylight=None, previous=None, finished=None,
     rules = Path(__file__).with_name('rules.md').read_text()
     request = dict(pass_=stage, source_sha256=raw_sha, target_sha256=target_sha, model=model,
                    previous_sha256=sha(previous) if previous else None, rules_sha256=hashlib.sha256(rules.encode()).hexdigest())
+    if standalone_b:
+        request['standalone_b'] = True
+    if effort != 'xhigh':
+        request['effort'] = effort
     work, path = out / 'session', out / 'judge.json'
     spec = work / 'request.json'
     if spec.exists() and json.loads(spec.read_text()) != request:
@@ -219,11 +228,11 @@ def run(source: Path, out: Path, *, daylight=None, previous=None, finished=None,
         dump(spec, request)
         im.save(work / 'current.jpg', quality=96, subsampling=0)
         manifest = {'current': sectors(im, work, 'current')}
-        if prior:
+        if prior or standalone_b:
             baseline = photo(Path(daylight) if stage == 'C' else source)
             baseline.save(work / 'comparison.jpg', quality=96, subsampling=0)
             manifest['comparison'] = sectors(baseline, work, 'comparison')
-            dump(work / 'previous.json', prior['findings'])
+            dump(work / 'previous.json', prior['findings'] if prior else [])
         dump(work / 'sectors.json', manifest)
         python = ROOT / '.venv/bin/python'
         if not python.is_file():
@@ -236,6 +245,13 @@ def run(source: Path, out: Path, *, daylight=None, previous=None, finished=None,
             'C': 'The comparison is the pre-cleanup daylight frame. Report remaining temporary distractions (state residual) '
                  'and introduced pipeline defects (state introduced), including any earlier introduced defect that still persists. Link prior IDs if useful.',
         }[stage]
+        if standalone_b:
+            instructions = ('Judge the registered daylight frame with the raw comparison as context. There is no prior ledger. '
+                            'Use newly visible for existing scene content, resolved by light for light fixed it, '
+                            'and introduced for lighting-stage artifacts; '
+                            'leave previous_ids empty. Make a complete cleaning plan. In addition to distractions, '
+                            'explicitly inventory individual visible fixed fixtures on the lot and its edges using tight leave boxes. '
+                            'The lot will lose its old paint; distinguish markings from real joints, curbs and fixture surfaces.')
         prompt = (f'You are the sole scene judge. Inspect current.jpg ({im.width}×{im.height}) and OPEN every current '
                   f'sector listed in sectors.json before responding. Sector images start at native scale with global coordinate ticks '
                   f'in their borders. You can use `{quote(str(python))} -E` with Pillow, OpenCV or NumPy to save and view closer crops. '
@@ -250,8 +266,8 @@ def run(source: Path, out: Path, *, daylight=None, previous=None, finished=None,
                    'Check valid outcomes, states and exact prior-ID coverage before returning; never emit '
                   'an unlocalized removal. Read pictures using the image viewer, not by printing encoded bytes.')
         started = datetime.now(timezone.utc).isoformat()
-        images = [work / 'current.jpg'] + ([work / 'comparison.jpg'] if prior else [])
-        result = agent_session(work, images, prompt, effort='xhigh', timeout=timeout, model=model)
+        images = [work / 'current.jpg'] + ([work / 'comparison.jpg'] if prior or standalone_b else [])
+        result = agent_session(work, images, prompt, effort=effort, timeout=timeout, model=model)
         dump(work / 'receipt.json', dict(result, started=started, ended=datetime.now(timezone.utc).isoformat()))
     receipt_path = work / 'receipt.json'
     if not receipt_path.exists():
@@ -261,15 +277,15 @@ def run(source: Path, out: Path, *, daylight=None, previous=None, finished=None,
         raise RuntimeError(f'scene Codex exit {receipt["exit"]}: {receipt.get("error")}; see {work}')
     if path.exists():
         ledger = json.loads(path.read_text())
-        validate(ledger['findings'], im.size, stage, prior_ids)
+        validate(ledger['findings'], im.size, stage, prior_ids, standalone_b=standalone_b)
     else:
         text = (work / 'answer.txt').read_text()
         answer = json.loads(text[text.index('{'):text.rindex('}')+1])
-        findings = validate(answer.get('findings'), im.size, stage, prior_ids)
+        findings = validate(answer.get('findings'), im.size, stage, prior_ids, standalone_b=standalone_b)
         slug = re.sub(r'[^a-z0-9]+', '-', Path(source).stem.lower()).strip('-') or 'photo'
         run_id = hashlib.sha256((receipt['started'] + str(out)).encode()).hexdigest()[:20]
         ledger = dict(request, photo=f'{slug}-{raw_sha[:10]}', size=list(im.size), findings=findings, run_id=run_id,
-                      time=receipt['ended'], seconds=receipt['seconds'], effort='xhigh')
+                      time=receipt['ended'], seconds=receipt['seconds'], effort=effort)
         ledger['pass'] = ledger.pop('pass_')
         dump(path, ledger)
     catalog(catalog_root, im, ledger)

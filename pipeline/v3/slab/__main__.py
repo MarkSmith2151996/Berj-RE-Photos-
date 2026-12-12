@@ -70,6 +70,10 @@ def stage_detect(a, progress):
         raise SystemExit('vehicle detector weights not found; pass --vehicle-weights')
     images = [('original', a.original), ('daylight', a.daylight)]
     lot = c.read_mask(a.lot)
+    if a.plan:
+        from . import plan
+        scene_plan = plan.read(a.plan, a.original, a.daylight, lot.shape)
+        lot |= plan.boxes(lot.shape, plan.removals(scene_plan))
     done = out / 'instances.json'
     if done.exists() and (out / 'instances.png').exists() and 'detect' not in a.redo:
         old = c.load(done)
@@ -85,6 +89,9 @@ def stage_map(a, progress):
     labels, instances = detect.load_instances(a.out / 'work/detect')
     work = a.out / 'work/map'
     cm, masks, rows, ground, ledger = mapping.build(original, daylight, lot, labels, instances, units, work)
+    if a.plan:
+        from . import plan
+        plan.prepare(a, daylight, lot, units, labels, instances, masks, cm)
     save_items(work, 'conditions', rows, lot.shape)
     save_items(work, 'ground', ground, lot.shape)
     c.write_class_map(work / 'class_stage1.png', cm)
@@ -110,7 +117,8 @@ def stage_tiles(a, progress):
     from . import review
     for i, spot in enumerate(review.load_adjustments(a.out)['spots']):       # places a review said the clear got wrong
         jobs.append(clear.spot_job(daylight, context, spot['box'], dest, i, units, spot.get('keep') or 'the fixtures the photo shows'))
-    results = clear.generate_all(jobs, a.max_generations, dest, workers=a.workers,
+    from . import plan
+    results = clear.generate_all(jobs, max(0, a.max_generations - plan.generation_count(a.out)), dest, workers=a.workers,
                                  progress=lambda m: progress.note('tiles', m))
     missing = [j.name for j in jobs if clear.accepted_attempt(j) is None]
     return dict(tiles=len(jobs), generated_now=results, generations_used=clear.count_generations(dest),
@@ -211,6 +219,8 @@ def stage_plate(a, progress):
     # right up to (and, under an object that hangs over the outline, across) the outline.
     removed = np.isin(cm, (CODE['paint'], *c.TEMPORARY))
     over = (c.dilate(masks['overhang'], units.pm(4.5)) | c.dilate(paint_beyond, units.pm(.8))) & covered & ~lot
+    if a.plan:
+        over[:] = False  # The plan is the only authority to edit outside the lot.
     region = lot | over
     alpha = c.inward(region, units.pm(2.7)).astype(np.float32)
     force = cv.GaussianBlur((c.dilate(removed, units.pm(2)) & lot).astype(np.float32), (0, 0), max(1.0, units.pm(.6)))
@@ -220,11 +230,28 @@ def stage_plate(a, progress):
     alpha = np.where(lot, alpha, np.minimum(255, 510 * soft))
     alpha[~covered] = 0
     alpha = c.u8(alpha)
+    if a.plan:
+        reserved = c.read_mask(a.out / 'work/plan/reserved.png', lot.shape)
+        alpha[reserved] = 0
     c.write_mask(a.out / 'work/overhang_region.png', (alpha > 0) & ~lot)
     stack.add('Cleared plate', plate, np.where(lot, alpha, 0).astype(np.uint8))
     stack.add('Cleared overhang', plate, np.where(lot, 0, alpha).astype(np.uint8))
+    if a.plan:
+        from . import plan
+        edited, edit, held, exact = plan.repair(a, daylight, stack.frame, plate, covered, lot, units, progress)
+        stack.add('Scene plan spots', edited, edit.astype(np.uint8) * 255)
+        cm[held & lot] = CODE['vehicle']  # Keeps condition replay from painting over a held object.
+        cm[exact & lot] = CODE['fixture']
+        c.write_mask(a.out / 'work/overhang_region.png', edit & ~lot)
+        c.write_class_map(a.out / 'map.png', cm)
+        ledger['pixels'] = c.legend(a.out / 'map_legend.json', a.out / 'map_legend.png', cm)
+        ledger['reference_agreement'] = mapping.score(cm, lot, references(a, lot.shape))
+        c.dump(a.out / 'map_report.json', ledger)
     c.write(a.out / 'work/cleared_only.png', stack.frame)
     stack.add('Kept fixtures', *condition.fixture_layer(daylight, cm, units, review.box_mask(lot.shape, review.fixtures_in_front(adj))))
+    if a.plan:
+        # A mapped fixture silhouette may be valid over an occlusion; ordinary map specks may not.
+        stack.add('Scene plan holds and fixtures', daylight, (held | exact).astype(np.uint8) * 255)
     stack.save('clear')
     c.write(a.out / 'cleared.png', stack.frame)
     c.dump(a.out / 'work/alignment.json', dict(tiles=stats, tone=tone, uncovered_lot_pixels=int(gaps.sum()), spots=spot_state))
@@ -241,6 +268,9 @@ def stage_condition(a, progress):
     start = len(c.load(a.out / 'work/layers_clear.json'))
     stack = compose.Stack(cleared, a.out, start=start, stage='condition')
     (g_rgb, g_alpha), g_ledger = condition.ground_layers(daylight, cleared, cm, ground, units)
+    if a.plan:
+        exact = c.read_mask(a.out / 'work/plan/exact.png', lot.shape)
+        g_alpha[exact] = 0
     stack.add('Ground fixtures', g_rgb, g_alpha)
     out, ledger = condition.layers(daylight, cleared, cm, rows, units)
     names = dict(crack='Cracks', joint='Joints', patch='Patches', stain='Stains')
@@ -284,18 +314,30 @@ def stage_sweep(a, progress):
     spot_state = c.load(a.out / 'work/alignment.json').get('spots', {})
     used_spots = [row for i, row in enumerate(adj['spots']) if spot_state.get(f'spot{i:02d}', {}).get('accepted')]
     keep_out = review.box_mask(lot.shape, adj['protect'])
+    held_path = a.out / 'work/plan/held_initial.png'
+    if not held_path.exists():
+        held_path = a.out / 'work/plan/held.png'
+    held = c.read_mask(held_path, lot.shape) if a.plan else np.zeros(lot.shape, bool)
+    keep_out |= held
+    exact = c.read_mask(a.out / 'work/plan/exact.png', lot.shape) if a.plan else np.zeros(lot.shape, bool)
+    keep_out |= exact
+    force = review.box_mask(lot.shape, adj['force']) & ~(held | exact) if adj['force'] else None
     if used_spots:                                # ...but paint the photo shows there is still a leftover
         keep_out |= review.box_mask(lot.shape, used_spots) & ~c.dilate(cm == CODE['paint'], units.pm(1.2))
     fixed, changed, kinds, report = sweep.run(current, daylight, cm, units, passes=a.sweep_passes,
-                                              force=review.box_mask(lot.shape, adj['force']) if adj['force'] else None,
+                                               force=force,
                                               protect=keep_out if keep_out.any() else None,
                                               progress=lambda m: progress.note('sweep', m))
     report['review_boxes'] = dict(forced=len(adj['force']), kept_out=len(adj['protect']), spot_tiles_kept_out=len(used_spots))
     start = len(c.load(a.out / 'work/layers_clear.json')) + len(c.load(a.out / 'work/layers_condition.json'))
     stack = compose.Stack(current, a.out, start=start, stage='sweep')
     stack.add('Sweep repairs', fixed, changed.astype(np.uint8) * 255)
-    stack.save('sweep')
     assert np.array_equal(stack.frame, fixed)
+    if a.pass_c:
+        from . import plan
+        pixels, fixes = plan.pass_c_fixes(a, fixed, daylight, lot, cm, units, progress)
+        stack.add('Scoped Pass C fixes', pixels, fixes.astype(np.uint8) * 255)
+    stack.save('sweep')
     c.write(a.out / 'slab.png', stack.frame)
     c.write(a.out / 'sweep_rgba.png', np.dstack((np.where(changed[..., None], fixed, 0), changed.astype(np.uint8) * 255)))
     left = np.zeros(lot.shape, np.uint8)
@@ -314,6 +356,13 @@ def stage_compose(a, progress):
     slab = c.read(a.out / 'slab.png')
     assert np.array_equal(compose.restack(daylight, a.out), slab), 'layers do not recompose to slab.png'
     outside = int((np.any(slab != daylight, axis=2) & ~lot & ~c.read_mask(a.out / 'work/overhang_region.png')).sum())
+    if a.plan:
+        allowed = lot | c.read_mask(a.out / 'work/plan/approved.png', lot.shape)
+        holds = c.read_mask(a.out / 'work/plan/held.png', lot.shape)
+        exact = c.read_mask(a.out / 'work/plan/exact.png', lot.shape)
+        changes = np.any(slab != daylight, axis=2)
+        assert not (changes & ~allowed).any(), 'slab changed pixels outside the lot and approved regions'
+        assert not (changes & (holds | exact)).any(), 'held object or judge fixture was altered'
     proof = compose.write_psd(a.daylight, a.out, a.out / 'slab.png')
     cm = c.read_class_map(a.out / 'map.png')
     rows = load_items(a.out / 'work', 'conditions')
@@ -367,6 +416,12 @@ def parser():
     p.add_argument('--daylight', type=Path, required=True, help='registered daylight version; condition pixels come from here')
     p.add_argument('--lot', type=Path, required=True, help='lot outline mask, same frame')
     p.add_argument('--out', type=Path, required=True, help='output folder (keep client photos outside the repo)')
+    p.add_argument('--plan', type=Path, help='photo-bound scene judge Pass B plan')
+    p.add_argument('--road-donor', type=Path, help='optional registered prior clean frame, used only for approved road edits')
+    p.add_argument('--spot-generations', type=int, help='initial spot generation limit within --max-generations')
+    p.add_argument('--pass-c', type=Path, help='finished scene judge ledger for --reviewed-slab; rerun from sweep')
+    p.add_argument('--reviewed-slab', type=Path, help='immutable lossless slab file actually reviewed by Pass C')
+    p.add_argument('--pass-c-spot-generations', type=int, default=0, help='reserve follow-up calls for unfinished original spots identified by Pass C')
     p.add_argument('--objects', type=Path, help='optional reference mask of removable objects: scoring only')
     p.add_argument('--keep', type=Path, help='optional reference mask of kept fixtures: scoring only')
     p.add_argument('--ref-paint', type=Path, help='optional reference mask of paint: scoring only')
@@ -396,8 +451,17 @@ def main():
         from .spotfix import cli
         return cli(sys.argv[2:])
     a = parser().parse_args()
+    if a.plan and (a.finding or a.focus):
+        raise SystemExit('--plan replaces hand --finding and --focus coordinates')
+    if a.road_donor and not a.plan:
+        raise SystemExit('--road-donor requires --plan')
+    if bool(a.pass_c) != bool(a.reviewed_slab) or a.pass_c and not a.plan:
+        raise SystemExit('--pass-c and --reviewed-slab require each other and --plan')
     a.out = a.out.resolve()
     a.out.mkdir(parents=True, exist_ok=True)
+    if a.plan:
+        from . import plan
+        plan.bind_run(a)
     cv.setNumThreads(a.threads)
     progress = c.Progress(a.out / 'progress.json')
     if a.stage:

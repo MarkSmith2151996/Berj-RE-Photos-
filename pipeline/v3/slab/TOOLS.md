@@ -8,10 +8,38 @@ its own layer, and the layered PSD recomposes exactly to `slab.png`.
 ```bash
 PYTHONPATH=. python -m pipeline.v3.slab \
   --original <as-shot photo> --daylight <registered daylight version> --lot <lot outline mask> \
-  --out <folder outside the repo>
+  --plan <scene Pass B judge.json> --out <folder outside the repo>
 ```
 
 All three inputs share one pixel frame. Client photos and every output stay outside this repository.
+
+### Scene-plan cleaning
+
+The plan must match both image hashes and the native dimensions. A fresh plan can be made in one session:
+
+```bash
+python -m pipeline.v3.scene --photo "$original" --daylight "$daylight" --standalone-b --out "$plan_dir"
+```
+
+The slab clears old parking paint across the lot and restores photographed condition. A judge-approved removal box is
+the limit for any off-lot edit; old automatic overhang is disabled in plan mode. The cleaner locks identified visible
+fixtures, keeps uncertain boundary vehicles whole, and separates overlapping removal masks into nearest-first spots with
+at most two objects. A spot composites only after the per-object and landmark checks pass. Any visible frontage
+outside the occlusion is taken from the source, and unresolved masks roll back to daylight. A registered previous clean
+frame can be supplied as `--road-donor` for road findings only, subject to the same removal check. The generated tiles
+and spots share `--max-generations`; `--spot-generations` limits the initial repair, leaving room for a follow-up.
+
+`later_plan.json` holds improvement and prior artifact findings for later stages. `scene_spots.json` lists each spot,
+its attempts, and what was left whole. For a Pass C follow-up, run the scene judge with `--finished` against an immutable
+copy of `slab.png`, then rerun the same slab command with `--redo sweep --pass-c <judge.json> --reviewed-slab <copy>`.
+The sweep only considers boxed findings in pixels actually changed by this run; holds, fixtures, and recognized condition
+stay exact. `--pass-c-spot-generations` can instead reserve some calls to complete unfinished original spots that Pass C
+still sees, under their original authorization and two-attempt ceiling. `pass_c_fixes.json` and `pass_c_spots.json`
+list accepted and rejected follow-ups. The independent slab reviewer remains available
+under `--review-calls`; the scene plan replaces hand `--finding` and `--focus` boxes.
+
+For regression scoring, run `python -m pipeline.v3.slab.score --help`. Both images are compared with one frozen class
+map and condition inventory; the independently supplied paint, object, fixture and feature references also get separate scores.
 
 ### Whole-object spot repair for listing cleanup
 

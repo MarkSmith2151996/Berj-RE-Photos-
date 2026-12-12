@@ -13,9 +13,11 @@ def main():
     p.add_argument('--catalog', type=Path, default=CATALOG)
     p.add_argument('--model', default=MODEL)
     p.add_argument('--timeout', type=int, default=900)
+    p.add_argument('--effort', choices=('low', 'medium', 'high', 'xhigh'), default='xhigh')
+    p.add_argument('--standalone-b', action='store_true', help='fresh daylight plan with raw context and no Pass A')
     a = p.parse_args()
     report = run(a.photo, a.out, daylight=a.daylight, previous=a.previous, finished=a.finished,
-                 catalog_root=a.catalog, model=a.model, timeout=a.timeout)
+                 catalog_root=a.catalog, model=a.model, timeout=a.timeout, standalone_b=a.standalone_b, effort=a.effort)
     print(report['pass'], report['seconds'], dict(Counter(r['outcome'] for r in report['findings'])))
 
 

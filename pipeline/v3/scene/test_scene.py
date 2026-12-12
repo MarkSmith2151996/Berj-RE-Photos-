@@ -79,3 +79,22 @@ class SceneTests(unittest.TestCase):
             self.assertEqual(model.call_count, 1)
             with self.assertRaisesRegex(ValueError, 'request changed'):
                 run(im, p/'output', catalog_root=p/'catalog', model='other')
+
+    def test_standalone_daylight_uses_original_comparison_in_one_call(self):
+        def respond(folder, images, prompt, **options):
+            self.assertEqual([v.name for v in images], ['current.jpg', 'comparison.jpg'])
+            self.assertEqual(len(json.loads((folder / 'previous.json').read_text())), 0)
+            self.assertIn('no prior ledger', prompt)
+            (folder / 'answer.txt').write_text(json.dumps({'findings': [finding(state='newly visible')]}))
+            return dict(exit=0, seconds=1)
+
+        with TemporaryDirectory() as root, patch('pipeline.v3.scene.agent_session', side_effect=respond) as model:
+            p = Path(root)
+            source, light = p/'original.png', p/'daylight.png'
+            Image.new('RGB', (300, 200), 'blue').save(source)
+            Image.new('RGB', (300, 200), 'orange').save(light)
+            row = run(source, p/'output', daylight=light, standalone_b=True, catalog_root=p/'catalog')
+            self.assertEqual(row['pass'], 'B')
+            self.assertEqual(row['findings'][0]['previous_ids'], [])
+            self.assertEqual(model.call_count, 1)
+            self.assertGreater(Image.open(p/'output/session/comparison.jpg').getpixel((0,0))[2], 250)
