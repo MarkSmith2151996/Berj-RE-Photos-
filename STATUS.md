@@ -17,6 +17,10 @@
 
 ## Architecture
 
+- Drone-led line review combines cold sector traces with placed inventory and independent detector tiles in ground feet.
+
+- Two-view review uses droneagent sector frames, placed aerial patterns and the independent strip detector to check merged vectors.
+
 - Phase 1 is a single-image atomic worker architecture.
 - Fraser v3 lane 3 supplies registered Codex clean plates and masked diagnostics to lane 5 through the private exchange index.
 - Fraser v3 lanes exchange native-resolution inputs in the private `v3/fraser` folder. Lane 0 supplies fallback masks and independent SHA-256-pinned checks.
@@ -45,6 +49,7 @@
 - `pipeline/requirements.txt` and `pipeline/README.md`: Python dependencies and helper usage.
 - `input/fraser/`: RE-001 source and Berj target-look reference inputs.
 - The clean-slab tool (`pipeline/v3/slab`) is a staged, resumable command: each stage is a memory-capped subprocess that writes its own layer; review findings are stored in `work/adjustments.json` and replayed through the stages rather than painted on the result.
+- Slab plan mode consumes a photo-bound scene judgment, reserves sequential whole-object spots, keeps identified fixture pixels, and limits off-lot composites to approved removal regions.
 - The front-half runner (`pipeline/v3/front`) calls the existing stages in order for any photo: daylight base, lot outline, masks, clear, condition and self-inspection. Every stage writes its own folder under a private `--out` folder outside the repository, `state.json` makes the run resumable, and pixel presets tuned on the 5280-wide Fraser photo are scaled to the photo (`--legacy-thresholds` replays them unscaled). It adds no method of its own; the glue it supplies is the on-lot decision per object, the paint mask, the tile layout and the keep mask.
 - The front half now defaults to a whole-photo scene judge on the raw and registered daylight frames. Its photo-bound final plan authorizes cleanup targets; `--option judge=0` replays the previous decision rules.
 - The scene-aware clear stage reserves difficult removals and on-property vehicles for `spotfix` before condition. Only accepted whole-object spot patches are layered into the final image; rejected groups retain the daylight source pixels.
@@ -53,6 +58,10 @@
 - The drone-only sector replay gives a cold Codex session each rectified crop and an oblique view of the same drone exposure. A separate parent comparison uses placed aerial geometry and the strip detector to audit matches without merging either trace.
 
 ## File Map
+
+- `pipeline/v3/lines/lead/`: jobs and settings, evidence tiles, geometry, run, pictures and synthetic tests.
+
+- `pipeline/v3/lines/merge2/geometry.py` fits grouped ground vectors. `__main__.py` checks and projects each sector and exports private plates and shared geometry.
 
 - `pipeline/v3/lines/replay/{whole,place,nudge,pictures}.py`: stage whole-lot config B with native crops, register through the loop camera solve, preserve explicit vectors, gate drone nudges and produce review pictures.
 - `pipeline/v3/lines/place2/`: RE-068 bounded batch, group translations with holdout metrics, standing-object exclusion and source-tagged overlays. See its README for inputs and stages.
@@ -80,6 +89,7 @@
 - `pipeline/v3/judge/`: reusable sector vote engine, outline preset, standalone CLI, guarded Codex backend, native repaint redo, and review sheets. See its `TOOLS.md`.
 - `pipeline/v3/scene/`: scene judge CLI, general listing principles, native coordinate cards, and private per-photo crop catalog. `pipeline/v3/TOOLS.md` documents standalone passes and front-half replay.
 - `pipeline/v3/slab/spotfix.py`: whole-object spot plans from native body/shadow ownership, audited 4:3 generations, fixed-landmark registration, source fixture mattes, two-attempt gating and exact rollback. CLI: `python -m pipeline.v3.slab spotfix`; see `pipeline/v3/slab/TOOLS.md`.
+- `pipeline/v3/slab/plan.py` binds scene plans, groups spots, checks candidate removal and repairs scoped Pass C findings. `score.py` measures candidate and baseline slabs against one frozen inventory and independent reference masks.
 - `pipeline/v3/lines/`: per-photo paint wipe, public county / Google Chrome capture, metric `templates.py`, `landmarks.py` pairing and registration, `template_fit.py` placement, `run_templates.py` orchestration, alpha renderer and paired pattern judge. See `pipeline/v3/lines/TOOLS.md`.
 - `pipeline/v3/lines/{camera,lattice,photo_first,photo_first_judge}.py`: fixed-intrinsics camera lock, bird’s-eye warp, discrete stall identity, short anchored chains, confidence overlays and top-down pattern ballots.
 - `pipeline/v3/lines/placement_v2/`: Fable round-2 photo-space fitting; own-paint relief selection, zone attachment, connected row templates, geometry checker, login-only crop reviewer and slab painter.
@@ -129,16 +139,23 @@
 
 ## Last 10 Changes
 
+- RE-074: seven whole-lot sectors traced and reviewed. See shared RE-074/report.md and private review plates.
+
+- RE-073: added the plan-driven slab and reviewed both runs with scene Pass C. Baldwin cleared more targets than RE-071; Fraser failed all four primary regression measures and remains on the RE-056 baseline. See shared `RE-073/report.md` and private comparisons.
+
+- RE-072: merged four sectors for review. Strip support rose from 54/138 to 72/140; nine visible separators failed the distance check. See shared RE-072/report.md.
+
 - RE-071: switched on-property vehicles and hard removals to whole-object spot repair and reran the B2 plan on RE-055 daylight. The gray SUV, pickup and collection bin were removed; two groups rolled back after both attempts. See the shared report and private `RE-071/` crops and final Pass C.
 - RE-070: added the whole-photo scene judge and linked its daylight plan to front-half masks and scoped clear. See shared `RE-070/report.md` for the blind grading and cleanup review.
 - RE-069: compared four independent drone sectors with the placed aerial trace. The sign's blue arc and bars and exposed centre-row fragments were recoverable. Far-sector coverage was weak; treat drone marks as candidate evidence, not an automatic merge. See shared `RE-069/report.md` and the private comparison plates.
 - RE-068: placed RE-067 on the Fraser drone photo with grouped autotrace; shared `RE-068/report.md`, `placed.json` and vector overlays accompany the private before/after photos.
 - RE-067: fixed the replay Codex Python toolbox and added a locked-geometry retrace, source-gated shape repair and measured paint colour. See shared `RE-067/report.md` and private `RE-067/` for the comparison.
-- RE-066: row-relative line audit, tested on RE-065 and Baldwin Commons. See shared `RE-066/report.md` for verdicts and v22 grading and private `RE-066/` for pictures.
 - RE-065: replay accepts `--effort xhigh` and `--model`. GPT-6.2-Astra found all 99 v22 stall marks but handicap outline IoU fell from .80 to .32 and the curved apron from .75 to .53. See private `RE-065/` and shared `RE-065/report.md`.
 - RE-064: ran config B on the full Fraser Google capture and transferred its explicit paint and stripe phase onto the clean slab. Review package: private `RE-064/` and shared `RE-064/report.md`.
 - RE-062: `pipeline/v3/lines/replay/` stages a cold Codex trace and source-first review, renders explicit lines and grids, and compares direct geometry with legacy handicap reconstruction. Inputs are documented in `replay/`; evaluation and pictures are described in shared `RE-062/report.md`.
 - RE-060: added `python -m pipeline.v3.lines.v22method`, ChatGPT's Fraser v22 tracing method as one cold command (inventory, ticked crops, colour boosts, model reads / code draws, handicap subroutine ported from spec v2.2 and the recovery zip's scripts, six built-in checks, up to 5 rounds, county / drone / Google evidence rated by held-out checks), plus a separate grader `v22method/grade/` (the only code reading v22). Fraser final cold run vs v22 / RE-054: handicap stripes match v22 on the left (0.3°, +2%) and right (3.2°, -0.2%) groups, centre fails (spacing -19.6%, paint mostly under cars); group outline IoU 0.48-0.55, so no group matches v22's outline; stall lines 99/0/6 (RE-054 99/0/5) with larger end error; wedges 15/0/0, IoU 0.76 (RE-054 0.77); sign zones 1/3/0 because the building-corner access areas are filed as a handicap group. Placed on the drone photo with `lines loop --trace`; Baldwin Commons ran unchanged on Google satellite. Report: shared `RE-060/report.md`, pictures in private `RE-060/`.
+## Earlier sector experiments
+
 - RE-061: whole-lot autotrace on Fraser. Tracer fixes in `autotrace` (`--fixes`; default `tips,hidden_ends`; Z2 with the RE-059 box 14/16, 1 false, median 4.6 in vs RE-059 14/16, 2 false, 6.2 in; soft wires and junctions made Z2 worse and are off). New `python -m pipeline.v3.lines.autotrace.lot`: sectors sized from the aerial trace's measured rows (202 on Fraser), capped child process per box with a restartable `progress.json`, join across sector edges, aerial cross-check, refit and keep/flag by self F >= 0.83 plus at least 3 stripes drawn, RE-058-format marks rendered with RE-058's renderer, review pictures. Fraser: 40 zones, 9 kept, 31 flagged; 16 of 31 aerial zones found, 15 aerial only (4 under vehicles, 2 out of frame, 9 not detected, incl. the faint blue handicap hatching). See private `RE-061/report.md`.
 - RE-059: added `python -m pipeline.v3.lines.autotrace`, a tracer for one wedge or striped zone that finds paint on the full-size photo, fits the outline and evenly spaced stripes, grades itself (share of paint explained, share of drawn line on paint), fixes and repeats up to 8 rounds, and keeps the best round; plus a scorer against a hand-read answer key. Fraser Z2: 14 of 16 visible marks found, 2 false marks (1.7 ft each), end error median 6.2 in, max 28 in; misses are A's wire-crossed top edge and stripe A5. Self-grade separates broken traces from good ones but not good from best. Private `RE-059/report.md`.
 - RE-058: added `python -m pipeline.v3.lines.natural`, general tools for Fraser lines that look painted on. Paint is drawn top-down with a fixed yellow and blue palette and slab-grain wear. Layer order is slab, paint, standing objects, wires; paint stops 3 in short of bases. The hidden lamp base O12 was replaced in `slab_v2`. Wedges, curb zones and handicap groups are rebuilt from GPT points snapped to the real paint. Line ends are measured, and blocked ends take agreeing neighbours' length. Arrows are moved onto their own paint. A reviewer kit covers planted mistakes, three crops per region, scoring along the planted line, a diagnostic overlay and key crops. Loop fixes in `loop/` and `finish/`: unpainted curb edges are never drawn, trace notes send zones to the point rebuild, curb zones get the photo correction, the stripe F-score no longer rewards fewer stripes, every zone gets a match point or a local fit, and lot-outline cuts are flagged. Fresh-context reviewers ran 3 fix rounds plus a final re-review: real-region findings went 73, 53, 49, 54, and plants were caught 3, 5, 3, 3 of 6. Deliverables and report are in private `RE-058/`; 51 tests pass.
@@ -195,6 +212,12 @@
 - `CT-039`: scaffolded the repository with README, STATUS, agent prompts, edit schema, setup guide, `.gitignore`, and bootstrap script for GIMP MCP worker setup.
 
 ## Known Issues
+
+- RE-074: line review still flags obstruction overlaps, open painted borders and 21 visible stall residuals above tolerance.
+
+- RE-073: the sequential repair budget left cars and people whole, and some accepted clutter edits still show outlines or blur. The Fraser candidate did not meet the replacement gate.
+
+- RE-072: sector fits are independent in overlapping areas. Accessible hatching remains uncertain, and the reconstructed blind mask only covers the sign panel.
 
 - RE-071: numeric registration and color checks do not certify rebuilt curb, stripes, wheel stops or retained cars. Native crop review vetoed two of four groups on the second attempt; the removed areas that passed still need listing review. The blur and segmentation of small clutter remain open.
 - RE-070's Baldwin cleanup removed the passing van but still needs review for residual road marks, soft brick and disputed removal targets. The second judging round improved daylight outcome agreement from 18/29 to 25/30; it did not produce a second cleanup render.
