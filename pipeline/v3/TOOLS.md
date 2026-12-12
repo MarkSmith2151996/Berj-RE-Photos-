@@ -2,7 +2,7 @@
 
 Each stage folder carries its own `TOOLS.md` (`outline/`, `judge/`, `cleanslate/`, `inspect/CATALOG.md`, `lines/`). This page covers the one command that runs the front half on any photo.
 
-## Front half: daylight → outline → masks → clear → condition → self-inspection
+## Front half: daylight → outline → masks → clear → spotfix → condition → self-inspection
 
 ```bash
 PYTHONPATH=. run-capped 6G .venv/bin/python -m pipeline.v3.front \
@@ -24,6 +24,7 @@ PYTHONPATH=. run-capped 6G .venv/bin/python -m pipeline.v3.front \
 | `outline` | `python -m pipeline.v3.outline` (colour map, line tool, tracer, chooser, sector judge) | `02-outline/lot.png`, `sector-judge/lot.png` |
 | `masks` | `scene` pass A/B, detector matching, `lane1/round2.shadow_mask`, `ground_features.proposals` | `03-masks/scene_plan.json`, `scene_surface.png`, `scene_protect.png`, `items.json`, `objects.json`, `features.json`, `masks.json`, `overlay.png`, and lot/body/shadow/envelope/paint masks |
 | `clear` | `concrete.prepare / generate / align / merge_tiles / Stack / inward` with `PROMPT_GENERAL` | `04-clear/cleared.png`, `plate.png`, `plate_first_pass.png`, `keep.png`, `went_along.png`, `clear.json` (`second_looks`), `alignment.json` (`fixtures`) |
+| `spotfix` | `slab.spotfix`: grouped bodies and shadows, local registration and fixture paste-back | `04-spotfix/spotfixed.png`, `spotfix.json`, `progress.json`, candidate PNGs and receipts |
 | `condition` | `concrete.conditions / condition_layers`, `ground_features.component / presence / paste` | `05-condition/master.png`, layers, `features.json` |
 | `inspect` | `inspect.v3.inspect`, `inspect.vision.review`, `inspect.run.detect` | `06-inspect/v3/flags.json`, `inspect.json` |
 
@@ -53,7 +54,7 @@ Rules the runner applies with no hand step (each measured on the photo itself, n
 |---|---|
 | daylight | Thin dark things the original shows against the sky (bare branches, wires, spire tips) are kept out of the replaced sky and given back their depth and a muted scene colour (`finish_v2.finish(sky_structure=True)`). |
 | detect | Two detections are one object when their outlines overlap, not their boxes: parked cars seen at an angle overlap as boxes. An outline cut in pieces by a post keeps every piece (`parts`). |
-| masks | Default: only the scene judge's `remove` rows can authorize cleanup. Match people/vehicles to detector outlines; list unmatched removals as held. Other objects use GrabCut/outline holes. Road traces require public road pixels confirmed by the class map. `--option judge=0` replays the Dec 8 vehicle rule and fixed temporary-object list (`temporary_objects=0` disables that legacy search). |
+| masks | The scene plan authorizes named removals; detected people and geometrically supported on-property vehicles also qualify unless an explicit hold applies. Match people/vehicles to detector outlines; list unmatched plan removals as held. Other objects use GrabCut/outline holes. Road traces require public road pixels confirmed by the class map. `--option judge=0` replays the Dec 8 vehicle rule and fixed temporary-object list (`temporary_objects=0` disables that legacy search). |
 | masks | A person's, bin's or cone's shadow is also read from darkness: ground plainly darker than its own surface that touches the object's lowest quarter, no further than the object's own size (the shadow tool is tuned on vehicles). Off the property a shadow may fall on any ground that is not a building. A person's shadow is also read as a thin dark streak: ground darker than every broad surface it touches (a black-hat at the person's own width), connected to them, up to twice their height away; that finds a long shadow lying along the line where asphalt meets sidewalk. `shadow_owner.png` records which removed thing each shadow pixel belongs to. |
 | masks | A vehicle-shaped piece of the outline with no pavement around it is dropped from the lot. In legacy mode, pavement and location decide vehicle removal. In scene mode, unmatched detector bodies and localized keep/flag boxes guard the clear. |
 | masks | Ground fixtures are searched with the photo shown at the detector's reference width, and a find shorter than a quarter of a parked vehicle's short side is dropped as litter. |
@@ -80,6 +81,6 @@ Replay without spending generations: `--daylight-raw`, `--colormap` and `--plate
 
 One login-backed xhigh Codex session per pass. It sees the full photo, native ticked sectors and, after A, the previous adjudication and matching comparison image. B carries every earlier finding forward or explains how the light fixed it. C audits residual distractions and artifacts. Output is `judge.json` and a numbered JPG overlay. The private catalog (`--catalog` overrides the shared default) has per-photo `judgments.jsonl`, crop JPGs and `index.json` tallying decisions by kind. Repeat the exact request to recover its receipt and catalog without a new session; use a fresh `--out` for changed inputs.
 
-Front runs A/B automatically at masks time. Use `--scene-plan /private/B/judge.json` to skip those calls for the exact same input and registered daylight bytes. `scene_plan.json` retains non-removal decisions for downstream review; no grass, sign or artifact repairs are applied here. Rerun `masks` and later stages when changing the plan or toggling `judge=0`. Listing use requires disclosure of removals and review of the result.
+Front runs A/B automatically at masks time. Use `--scene-plan /private/B/judge.json` to skip those calls for the exact same input and registered daylight bytes. The reader promotes confirmed on-property vehicles from older keep/flag ledgers to removal; unclear-boundary vehicles remain flags. Hard removals and parked vehicles reserve whole-object groups during clear. `--spot-evidence` accepts photo-bound visible fixture/shadow polygons, exact-preserve polygons and approved IDs to promote. `--spot-review` optionally rejects group attempts by ID; rerun spotfix and condition to apply those rejections. Rerun `masks` and later stages when changing the plan or toggling `judge=0`. Listing use requires disclosure of removals and review of the result.
 
 Not in this runner: paint wipe, line tracing and line painting (`lines/`), and the supervised Fraser repair recipes (`inspect/refine.py`, `cleanslate/concrete_review.py`, `tools/operations.py`), which only accept Fraser inputs.

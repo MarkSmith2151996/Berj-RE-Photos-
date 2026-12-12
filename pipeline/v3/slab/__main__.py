@@ -392,6 +392,9 @@ def parser():
 
 
 def main():
+    if sys.argv[1:2] == ['spotfix']:
+        from .spotfix import cli
+        return cli(sys.argv[2:])
     a = parser().parse_args()
     a.out = a.out.resolve()
     a.out.mkdir(parents=True, exist_ok=True)

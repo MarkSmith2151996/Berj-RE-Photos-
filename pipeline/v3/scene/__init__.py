@@ -23,6 +23,28 @@ CHOICES = dict(level=('whole photo', 'area', 'item'),
                priority=('high', 'medium', 'low'), difficulty=('easy', 'medium', 'hard'),
                outcome=tuple(COLORS), shape=('vehicle', 'person', 'object', 'surface', 'none'))
 TEXT = ('kind', 'what', 'behind', 'principle', 'reason')
+VEHICLE_KINDS = frozenset('vehicle car sedan suv crossover van minivan pickup truck motorcycle bicycle bus hatchback wagon coupe'.split())
+
+
+def removal_routes(rows):
+    """Apply current policy to a verified B ledger, including pre-policy replays."""
+    out = []
+    for old in rows:
+        row = dict(old)
+        vehicle = row['shape'] == 'vehicle' or row['kind'].casefold().strip() in VEHICLE_KINDS
+        if vehicle and row['level'] == 'item' and row['state'] not in ('introduced', 'resolved by light'):
+            row['shape'] = 'vehicle'
+            if row['where'] == 'unclear':
+                row['outcome'] = 'flag'
+            elif row['where'] in ('lot', 'building'):
+                if row['outcome'] != 'remove':
+                    row.update(difficulty='hard', reason='On-property vehicle: whole-object repair required. ' + row['reason'])
+                row['outcome'] = 'remove'
+        if row['outcome'] == 'remove':
+            row['route'] = ('spot' if row['difficulty'] == 'hard' or
+                             (vehicle and row['where'] in ('lot', 'building')) else 'clear')
+        out.append(row)
+    return out
 
 
 def sha(path: Path) -> str:
@@ -71,7 +93,7 @@ def validate(rows, size, stage, previous=()) -> list[dict]:
             raise ValueError(f'finding {i}: prior IDs must accompany retained or resolved rows')
         if (outcome == 'light fixed it') != (state == 'resolved by light') or (outcome == 'our mistake') != (state == 'introduced'):
             raise ValueError(f'finding {i}: state and outcome conflict')
-        if outcome == 'remove' and (row['shape'] == 'none' or row['level'] == 'whole photo' or row['difficulty'] == 'hard'
+        if outcome == 'remove' and (row['shape'] == 'none' or row['level'] == 'whole photo'
                                     or (row['shape'] == 'surface' and row['where'] != 'public road')):
             raise ValueError(f'finding {i}: unsupported remove region')
         links.update(ids)
@@ -223,9 +245,9 @@ def run(source: Path, out: Path, *, daylight=None, previous=None, finished=None,
                   'behind (visible or inferable reconstruction background), principle (what rule applies), reason (one sentence), '
                   'state, previous_ids (list), and these enums: ' + json.dumps(CHOICES) +
                   '. shape is the removal geometry: vehicle/person request detector outline, object is any other physical item, '
-                  'surface is only a transient public-road trace, none for non-removal assessments. Keep distinct objects separate. '
+                   'surface is only a transient public-road trace; none for other non-removal assessments. Keep distinct objects separate. '
                   'When a comparison is present, read previous.json and view matching comparison sectors as needed. '
-                  'Check valid outcomes, states and exact prior-ID coverage before returning; never emit a hard remove or '
+                   'Check valid outcomes, states and exact prior-ID coverage before returning; never emit '
                   'an unlocalized removal. Read pictures using the image viewer, not by printing encoded bytes.')
         started = datetime.now(timezone.utc).isoformat()
         images = [work / 'current.jpg'] + ([work / 'comparison.jpg'] if prior else [])

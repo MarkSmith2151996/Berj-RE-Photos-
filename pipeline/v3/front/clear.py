@@ -19,7 +19,7 @@ from pipeline.v3.cleanslate import concrete as c
 from pipeline.v3.cleanslate.concrete import Stack, dilate, inward
 from pipeline.v3.cleanslate.ground_features import component, paste, presence
 
-from .common import Run, StageError, dump, image, load, mask, mask_sha, px, write, write_mask
+from .common import Run, StageError, dump, image, load, mask, mask_sha, px, sha, write, write_mask
 
 GENERATED_WIDTH = 1449  # what the built-in image tool returns, whatever the input size
 GENERATOR_WOBBLE = 2.25  # landmark p90, in generated pixels, of a sound tile (accepted Fraser tiles: up to 1.45)
@@ -46,9 +46,11 @@ def regions(run: Run, late: bool = True) -> dict:
     # stays whole: its pixels are neither edited nor shown to the model.
     guard = dilate(m['kept_objects'], px(4, s, 3))
     planned = str(run.options.get('judge', '1')) != '0'
+    reserved_path = run.dir('spotfix') / 'reserved.png'
+    reserved = mask(reserved_path) if planned and reserved_path.exists() else np.zeros_like(guard)
     edge = px(c.PRESET['edge'], s, 2)
     if planned:
-        guard |= mask(folder / 'scene_protect.png')
+        guard |= mask(folder / 'scene_protect.png') | reserved
         envelope = (envelope | mask(folder / 'scene_surface.png')) & ~guard
         m['envelope'] = envelope
     core = (dilate(envelope, edge) | (lot if not planned else False)) & ~guard
@@ -569,13 +571,16 @@ def clear(run: Run) -> dict:
     folder = run.dir('clear')
     base = image(run.base)
     s = run.s
+    plan = load(run.dir('masks') / 'scene_plan.json') if str(run.options.get('judge', '1')) != '0' else None
+    if plan is not None:
+        from ..slab.spotfix import prepare
+        spot = prepare(run.base, run.dir('masks'), run.dir('spotfix'), run.reuse.get('spot_evidence'))
+        held = {r['finding'] for r in plan['held']}
+        held.update(i['judge_id'] for g in spot['groups'] for i in g['items'])
+        plan['findings'] = [r for r in plan['findings'] if r['id'] not in held]
     m = regions(run, late=False)
     for name in ('edit', 'context', 'fixed'):
         write_mask(folder / f'{name}.png', m[name])
-    plan = load(run.dir('masks') / 'scene_plan.json') if str(run.options.get('judge', '1')) != '0' else None
-    if plan is not None:
-        held = {r['finding'] for r in plan['held']}
-        plan['findings'] = [r for r in plan['findings'] if r['id'] not in held]
     if not m['edit'].any() and plan is not None:
         edge = px(c.PRESET['edge'], s, 2)
         for name in ('plate', 'plate_first_pass', 'cleared', 'cleared_only'):
@@ -661,7 +666,7 @@ def clear(run: Run) -> dict:
             stats[key] = dict(blocked=errors, box=box, job=job.name, landmark_keypoints=counts, tolerance=round(tolerance, 3))
     dump(folder / 'alignment.json', stats)
     blocked = [k for k, v in stats.items() if 'blocked' in v]
-    if not tiles:
+    if not tiles and not (plan is not None and run.flag('clear_allow_gaps')):
         raise StageError('no cleared tile aligned; see 04-clear/alignment.json')
     plate, covered, tone = c.merge_tiles(base.shape, tiles, m['edit'], feather=px(c.PRESET['seam_feather'], s, 24))
     gaps = m['edit'] & ~covered
@@ -781,6 +786,14 @@ def condition(run: Run) -> dict:
         row['verified'] = bool(part.any() and row['present_new']['present'])
     dump(folder / 'features.json', rows)
     stack.add('Keep - source-visible fixtures', base, keep.astype(np.uint8) * 255)
+    spot_edit = np.zeros(base.shape[:2], bool)
+    spot = run.dir('spotfix')
+    if str(run.options.get('judge', '1')) != '0' and (spot / 'plan.json').exists():
+        if load(spot / 'plan.json')['groups']:
+            if not run.done('spotfix') or load(spot / 'spotfix.json')['current_sha256'] != sha(source / 'cleared.png'):
+                raise StageError('run spotfix on the current clear before condition')
+            spot_edit = mask(spot / 'changed.png')
+            stack.add('Whole-object spot repairs', image(spot / 'spotfixed.png'), spot_edit.astype(np.uint8) * 255)
     write(folder / 'master.png', stack.frame)
     changed = np.any(base != stack.frame, axis=2)
     colours = dict(cracks=(230, 80, 230), joints=(255, 220, 35), patches=(35, 35, 250), stains=(20, 165, 255), puddles=(255, 125, 20))
@@ -791,7 +804,7 @@ def condition(run: Run) -> dict:
             region[part] = (region[part] * .4 + np.asarray(colours[kind]) * .6).astype(np.uint8)
     write(folder / 'conditions_overlay.png', view)
     result = dict(elements=counts, paint_traces_dropped=traces, object_margin_px=margin, features=len(rows), features_restored=sum(r['restored'] for r in rows),
-                  features_present=sum(r['verified'] for r in rows), changed_outside_edit=int((changed & ~m['edit']).sum()),
+                  features_present=sum(r['verified'] for r in rows), changed_outside_edit=int((changed & ~(m['edit'] | spot_edit)).sum()),
                   keep_px=int(keep.sum()), layers=stack.layers)
     dump(folder / 'condition.json', result)
     return {k: v for k, v in result.items() if k != 'layers'}

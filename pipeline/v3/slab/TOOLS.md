@@ -13,6 +13,17 @@ PYTHONPATH=. python -m pipeline.v3.slab \
 
 All three inputs share one pixel frame. Client photos and every output stay outside this repository.
 
+### Whole-object spot repair for listing cleanup
+
+The scene-aware `front` clear stage reserves whole groups and writes `04-spotfix/plan.json` and native masks. Run `front --stages spotfix,condition` (with the same `--spot-evidence` if supplied), or replay the spot tool separately:
+
+```bash
+python -m pipeline.v3.slab spotfix --photo "$daylight" --plan "$spots/plan.json" \
+  --current "$cleared" --out "$spots" --max-generations 10
+```
+
+The photo and plan must match by SHA-256; `--current` must preserve every reserved pixel. The tool groups intersecting body and shadow envelopes with a 21 px native margin, registers audited 4:3 crops at ≤4 px p90, pastes source-visible fixtures from optional traced mattes, and retries a failed group once. `--review veto.json` maps `G01/attempt1`-style keys to rejection reasons after crop review. An unaccepted group is restored whole. The numerical check is not a visual sign-off; inspect curb/joint/paint continuity, body remnants, and fixture shadows on the crops.
+
 ## Stages
 
 Each stage runs in its own `run-capped <--memory>` subprocess and is recorded in `OUT/progress.json`. Running the

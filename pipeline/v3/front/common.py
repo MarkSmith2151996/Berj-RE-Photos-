@@ -24,9 +24,9 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[3]
 REFERENCE_WIDTH = 5280  # the width every existing pixel preset was tuned on
 SKY_REFERENCE = REPO / 'input/fraser/berj_edit.jpg'
-STAGES = ('photo', 'daylight', 'detect', 'outline', 'masks', 'clear', 'condition', 'inspect')
+STAGES = ('photo', 'daylight', 'detect', 'outline', 'masks', 'clear', 'spotfix', 'condition', 'inspect')
 FOLDERS = dict(photo='00-photo', daylight='01-daylight', detect='03-masks', outline='02-outline',
-               masks='03-masks', clear='04-clear', condition='05-condition', inspect='06-inspect')
+               masks='03-masks', clear='04-clear', spotfix='04-spotfix', condition='05-condition', inspect='06-inspect')
 LIMITS = dict(generation=24, vision=60)
 
 
@@ -183,6 +183,8 @@ def _receipts(root: Path):
     for path in root.rglob('request.json'):             # cleanslate.concrete.generate attempts
         if (path.parent / 'cli.json').exists():
             yield 'generation', path, read(path.parent / 'cli.json').get('session')
+        elif 'referenced_image_paths' in (record := read(path)) and 'input_sha256' in record:
+            yield 'generation', path, None           # interrupted after the generation was reserved
     for path in root.rglob('receipt.json'):             # outline.vision.ask / judge.codex
         record = read(path)
         if (path.parent / 'request.json').exists() or record.get('exit') == -2:

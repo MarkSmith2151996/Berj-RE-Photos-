@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from . import run, validate
+from . import removal_routes, run, validate
 
 
 def finding(**changes):
@@ -19,9 +19,21 @@ def finding(**changes):
 
 class SceneTests(unittest.TestCase):
     def test_rejects_unapproved_geometry(self):
-        for change in (dict(box=[-1, 0, 8, 8]), dict(shape='surface'), dict(difficulty='hard')):
+        for change in (dict(box=[-1, 0, 8, 8]), dict(shape='surface'), dict(shape='none')):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 validate([finding(**change)], (20, 20), 'A')
+
+    def test_policy_upgrades_only_confirmed_vehicles_and_true_hard_removes(self):
+        plan = validate([
+            finding(kind='van', shape='none', outcome='flag', difficulty='hard', state='newly visible'),
+            finding(kind='van', shape='none', outcome='flag', where='unclear', state='newly visible'),
+            finding(kind='truck', shape='none', outcome='leave', where='neighbour property', state='newly visible'),
+            finding(difficulty='hard', state='newly visible'),
+        ], (20, 20), 'B')
+        routed = removal_routes(plan)
+        self.assertEqual([(r['outcome'], r.get('route')) for r in routed],
+                         [('remove', 'spot'), ('flag', None), ('leave', None), ('remove', 'spot')])
+        self.assertEqual(plan[0]['outcome'], 'flag')
 
     def test_requires_all_prior_rows_and_state(self):
         with self.assertRaisesRegex(ValueError, 'did not reconsider'):

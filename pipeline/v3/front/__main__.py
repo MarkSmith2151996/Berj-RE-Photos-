@@ -72,8 +72,9 @@ def outline(run: Run) -> dict:
 
 def stages() -> dict:
     from . import clear, daylight, masks, selfcheck
+    from ..slab.spotfix import stage as spotfix
     return dict(photo=daylight.photo, daylight=daylight.daylight, detect=masks.detect, outline=outline,
-                masks=masks.masks, clear=clear.clear, condition=clear.condition, inspect=selfcheck.inspect)
+                 masks=masks.masks, clear=clear.clear, spotfix=spotfix, condition=clear.condition, inspect=selfcheck.inspect)
 
 
 def main() -> int:
@@ -98,11 +99,14 @@ def main() -> int:
     p.add_argument('--colormap', type=Path, help='Replay an existing colour map')
     p.add_argument('--plate', type=Path, help='Replay only: an existing cleared plate in the photo frame, cut into tiles')
     p.add_argument('--scene-plan', type=Path, help='Reuse pass B judge.json bound to this raw photo and daylight frame')
+    p.add_argument('--spot-evidence', type=Path, help='Photo-bound spot evidence and optional deliberate promotions')
+    p.add_argument('--spot-review', type=Path, help='Optional crop review: reject listed spot attempt IDs')
     p.add_argument('--option', action='append', default=[], metavar='NAME=VALUE',
                    help='Stage option, e.g. clear_zoom=1.2, clear_max_tiles=4, outline_presets=fine,wide, detect_zoom=2')
     a = p.parse_args()
     reuse = {k: v.resolve() for k, v in (('daylight_raw', a.daylight_raw), ('colormap', a.colormap), ('plate', a.plate),
-                                         ('scene_plan', a.scene_plan)) if v}
+                                          ('scene_plan', a.scene_plan), ('spot_evidence', a.spot_evidence),
+                                          ('spot_review', a.spot_review)) if v}
     if any('=' not in item for item in a.option):
         p.error('--option takes NAME=VALUE')
     options = dict(item.split('=', 1) for item in a.option)

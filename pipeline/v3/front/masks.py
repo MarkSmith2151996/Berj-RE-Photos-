@@ -468,7 +468,7 @@ def scene_plan(run: Run, shape: tuple[int, int]) -> dict:
     original = judge['findings']
     prior = {i for row in original for i in row['previous_ids']}
     checked = scene.validate(original, (w, h), 'B', prior)
-    return dict(judge, findings=checked)
+    return dict(judge, findings=scene.removal_routes(checked))
 
 
 def bind_scene(judge, rows, base, standing, street):
@@ -487,7 +487,7 @@ def bind_scene(judge, rows, base, standing, street):
         x, y, r, b = row['box']
         # Broad condition/presentation rows are not pixel masks: they can include
         # separately approved targets. Localized keeps and uncertain areas are protected.
-        if ((row['outcome'] in ('flag', 'leave', 'improve') and row['level'] == 'item')
+        if ((row['outcome'] in ('flag', 'leave', 'improve') and row['level'] == 'item' and row['shape'] != 'vehicle')
                 or (row['outcome'] == 'flag' and row['level'] == 'area')):
             protect[y:b, x:r] = True
     edges = []
@@ -515,6 +515,18 @@ def bind_scene(judge, rows, base, standing, street):
         if key not in used and det not in bindings:
             bindings[det] = row
             used.add(key)
+    # Protect matched boundary keeps by their silhouettes, not broad boxes.
+    # Unmatched boundary findings still get box protection.
+    for row in judge['findings']:
+        if row['shape'] == 'vehicle' and row['outcome'] in ('flag', 'leave'):
+            choices = [(affinity(row['box'], d['box']), d['id']) for d in rows
+                       if d['cls'] not in PEOPLE and d['id'] not in bindings]
+            score, det = max(choices, default=(0, None))
+            if score >= .20:
+                bindings[det] = row
+            else:
+                x, y, r, b = row['box']
+                protect[y:b, x:r] = True
     for row in removes:
         if row['shape'] in ('person', 'vehicle') and row['id'] not in used:
             held.append(dict(finding=row['id'], reason='no matching detector outline'))
@@ -702,9 +714,14 @@ def masks(run: Run) -> dict:
                      berj_call=not remove and not roof)
         if judge_on:
             planned = bindings.get(row['id'])
-            item.update(decision='remove' if planned else 'keep', judge_id=planned['id'] if planned else None,
+            automatic = not planned and ((kind == 'vehicle' and (on_lot or behind_lot)) or (kind == 'person' and not roof))
+            approved = planned['outcome'] == 'remove' if planned else automatic
+            item.update(decision='remove' if approved else 'keep', judge_id=planned['id'] if planned else None,
+                        route=planned.get('route', 'clear') if planned else 'spot' if automatic else None,
                         reason=planned['reason'] if planned else 'not matched to a removal in the scene plan',
-                        berj_call=False)
+                         berj_call=bool(planned and planned['outcome'] == 'flag'))
+            if automatic:
+                item['reason'] = 'Detector and property geometry support whole-object removal' if kind == 'vehicle' else 'Real people are removal targets throughout the frame'
         owner[window][body] = row['id']
         items.append(item)
 
@@ -743,7 +760,7 @@ def masks(run: Run) -> dict:
         # A shadow falls on the ground the object stands on: the lot, or for what stands beside or off
         # it (a person on a walk or the public sidewalk, a drop box) any ground that is not a building.
         on_property = item['foot_on_lot'] >= .5 or item['body_on_lot'] >= .4
-        floor = lot[sub] if on_property else classes[sub] != CLASSES.index('building')
+        floor = lot[sub] if on_property and item.get('route') != 'spot' else classes[sub] != CLASSES.index('building')
         allowed = floor & ((owner[sub] == 0) | (owner[sub] == item['id']))
         shadow, angle = shadow_at(shadow_mask, base[sub], local, allowed & ~paint[sub], min(1 / s, 4.0) if run.relative else 1.0)
         # What a person carries (a cane, a bag) goes with them: their rim is half their width.
@@ -778,6 +795,10 @@ def masks(run: Run) -> dict:
                         ('water', np.zeros(shape, bool))):
         write_mask(folder / f'{name}.png', value)
     cv.imwrite(str(folder / 'shadow_owner.png'), shadow_owner)
+    if judge_on:
+        if owner.max() > 65535:
+            raise StageError('Too many native instance IDs for the spot repair owner map')
+        write(folder / 'body_owner.png', owner.astype(np.uint16))
     dump(folder / 'items.json', items)
     dump(folder / 'features.json', features)
     dump(folder / 'masks.json', dict(grow_px=grow, paint=paint_stats, lot_px=int(lot.sum()), envelope_px=int(envelope.sum()),

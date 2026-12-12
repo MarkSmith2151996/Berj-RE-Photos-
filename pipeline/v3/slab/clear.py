@@ -115,20 +115,21 @@ SPOT_PROMPT = PROMPT.replace(
     'removed vehicle was hiding part of a fixture, finish that fixture naturally.\nKEEP EXACTLY AS THEY ARE: curbs,')
 
 
-def spot_job(daylight, context, box, dest: Path, index: int, units: c.Units, what: str = 'the fixtures the photo shows'):
+def spot_job(daylight, context, box, dest: Path, index: int, units: c.Units, what: str = 'the fixtures the photo shows',
+             *, min_width: int = GENERATED_WIDTH * 3 // 4, pad: int | None = None):
     """A tighter tile around a place the base tiles got wrong; drawn at up to native scale.
 
     `what` names the fixture the base tile lost; it goes into the prompt. An existing job for the same
     request is left alone.
     """
-    request = dict(box=[int(v) for v in box], what=what)
+    request = dict(box=[int(v) for v in box], what=what, min_width=min_width, pad=pad)
     job = dest / f'spot{index:02d}'
     if (job / 'crop.json').exists() and c.load(job / 'crop.json').get('request') == request:
         return job
     x, y, r, b = box
-    pad = units.pm(30)
+    pad = units.pm(30) if pad is None else pad
     box = frame_43((x - pad, y - pad, r + pad, b + pad))
-    minimum = GENERATED_WIDTH * 3 // 4
+    minimum = min_width
     if box[2] - box[0] < minimum:           # never ask for more than the tool gives back
         cx, cy = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
         box = frame_43((cx - minimum // 2, cy - minimum * 3 // 8, cx + minimum // 2, cy + minimum * 3 // 8))
