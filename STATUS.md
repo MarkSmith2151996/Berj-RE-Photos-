@@ -59,6 +59,8 @@
 
 ## File Map
 
+- `pipeline/v3/front/zone2.py`: three-zone frozen-plate experiment with separate discovery, per-object trials, visual acceptance, and lossless pixel proof.
+
 - `pipeline/v3/lines/lead/`: jobs and settings, evidence tiles, geometry, run, pictures and synthetic tests.
 
 - `pipeline/v3/lines/merge2/geometry.py` fits grouped ground vectors. `__main__.py` checks and projects each sector and exports private plates and shared geometry.
@@ -139,6 +141,8 @@
 
 ## Last 10 Changes
 
+- RE-075: ran the three-zone Baldwin crop on frozen RE-055. The van and two sidewalk scraps passed; tire traces and cartons were held after visual review. Pixel proof and comparison are in shared `RE-075/` and the private review repo.
+
 - RE-074: seven whole-lot sectors traced and reviewed. See shared RE-074/report.md and private review plates.
 
 - RE-073: added the plan-driven slab and reviewed both runs with scene Pass C. Baldwin cleared more targets than RE-071; Fraser failed all four primary regression measures and remains on the RE-056 baseline. See shared `RE-073/report.md` and private comparisons.
@@ -151,7 +155,6 @@
 - RE-068: placed RE-067 on the Fraser drone photo with grouped autotrace; shared `RE-068/report.md`, `placed.json` and vector overlays accompany the private before/after photos.
 - RE-067: fixed the replay Codex Python toolbox and added a locked-geometry retrace, source-gated shape repair and measured paint colour. See shared `RE-067/report.md` and private `RE-067/` for the comparison.
 - RE-065: replay accepts `--effort xhigh` and `--model`. GPT-6.2-Astra found all 99 v22 stall marks but handicap outline IoU fell from .80 to .32 and the curved apron from .75 to .53. See private `RE-065/` and shared `RE-065/report.md`.
-- RE-064: ran config B on the full Fraser Google capture and transferred its explicit paint and stripe phase onto the clean slab. Review package: private `RE-064/` and shared `RE-064/report.md`.
 - RE-062: `pipeline/v3/lines/replay/` stages a cold Codex trace and source-first review, renders explicit lines and grids, and compares direct geometry with legacy handicap reconstruction. Inputs are documented in `replay/`; evaluation and pictures are described in shared `RE-062/report.md`.
 - RE-060: added `python -m pipeline.v3.lines.v22method`, ChatGPT's Fraser v22 tracing method as one cold command (inventory, ticked crops, colour boosts, model reads / code draws, handicap subroutine ported from spec v2.2 and the recovery zip's scripts, six built-in checks, up to 5 rounds, county / drone / Google evidence rated by held-out checks), plus a separate grader `v22method/grade/` (the only code reading v22). Fraser final cold run vs v22 / RE-054: handicap stripes match v22 on the left (0.3°, +2%) and right (3.2°, -0.2%) groups, centre fails (spacing -19.6%, paint mostly under cars); group outline IoU 0.48-0.55, so no group matches v22's outline; stall lines 99/0/6 (RE-054 99/0/5) with larger end error; wedges 15/0/0, IoU 0.76 (RE-054 0.77); sign zones 1/3/0 because the building-corner access areas are filed as a handicap group. Placed on the drone photo with `lines loop --trace`; Baldwin Commons ran unchanged on Google satellite. Report: shared `RE-060/report.md`, pictures in private `RE-060/`.
 ## Earlier sector experiments
@@ -163,6 +166,7 @@
 
 ## Earlier Changes
 
+- RE-064: ran config B on the full Fraser Google capture and transferred its explicit paint and stripe phase onto the clean slab. See private `RE-064/` and shared `RE-064/report.md`.
 - RE-055: introduced the portable `python -m pipeline.v3.front` runner and completed a 2048 px second-property run. See private `RE-055/report.md` for the scorecard, crop set and remaining Fraser-specific tools.
 - RE-056: added `python -m pipeline.v3.slab`, a one-command clean-slab tool (class map, GPT tile clear of cars and all paint, condition back from the daylight photo, leftover sweep, layered PSD that recomposes exactly, independent GPT review with planted defects whose findings adjust the stage that caused them). Built and run on Fraser only; see the private `RE-056/report.md` for region verdicts and open defects.
 - RE-054: added `python -m pipeline.v3.lines loop`, a one-command self-checking overlay loop (county aerial with managed-Chrome backup, one Codex trace, shape rules for rows, wedges, access aisles and curb zones, photo-solved plane map, blind GPT region judge with planted errors, structural fixer, `overlay_passed.jpg` with only the regions that passed) and `python -m pipeline.v3.lines.loop.regress` (trace against a reference export: 89 of 90 of ChatGPT's Fraser stall lines are in the trace). Overlays only. Tested on Fraser (dev) and Baldwin Commons (held-out, photo only): 1 of 15 Fraser regions passes (R10, 6 of 8 runs), 2 of 5 held-out regions pass, every planted error was failed (202 of 202). See private `RE-054/report.md`.
