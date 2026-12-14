@@ -17,6 +17,8 @@
 
 ## Architecture
 
+- Blind marking review aligns aerial groups rigidly to source paint, ballots matched markings on the native oblique photo, and exports single-owner review vectors without rebuilding the source geometry.
+
 - Drone-led line review combines cold sector traces with placed inventory and independent detector tiles in ground feet.
 
 - Two-view review uses droneagent sector frames, placed aerial patterns and the independent strip detector to check merged vectors.
@@ -58,6 +60,8 @@
 - The drone-only sector replay gives a cold Codex session each rectified crop and an oblique view of the same drone exposure. A separate parent comparison uses placed aerial geometry and the strip detector to audit matches without merging either trace.
 
 ## File Map
+
+- `pipeline/v3/lines/grade/`: staged blind review CLI, rigid marking alignment, native strip scores, cold ballots and late-reveal pictures. See its README for data and commands.
 
 - `pipeline/v3/front/zone2.py`: three-zone frozen-plate experiment with separate discovery, per-object trials, visual acceptance, and lossless pixel proof.
 
@@ -141,6 +145,8 @@
 
 ## Last 10 Changes
 
+- RE-076: blind-graded 17 pairs in Fraser sector 3. The aerial won the white wedge beside the pad; the drone won under the sign and on the blue access hatch. See shared `RE-076/report.md`, `graded.json`, and private plates.
+
 - RE-075: ran the three-zone Baldwin crop on frozen RE-055. The van and two sidewalk scraps passed; tire traces and cartons were held after visual review. Pixel proof and comparison are in shared `RE-075/` and the private review repo.
 
 - RE-074: seven whole-lot sectors traced and reviewed. See shared RE-074/report.md and private review plates.
@@ -154,11 +160,12 @@
 - RE-069: compared four independent drone sectors with the placed aerial trace. The sign's blue arc and bars and exposed centre-row fragments were recoverable. Far-sector coverage was weak; treat drone marks as candidate evidence, not an automatic merge. See shared `RE-069/report.md` and the private comparison plates.
 - RE-068: placed RE-067 on the Fraser drone photo with grouped autotrace; shared `RE-068/report.md`, `placed.json` and vector overlays accompany the private before/after photos.
 - RE-067: fixed the replay Codex Python toolbox and added a locked-geometry retrace, source-gated shape repair and measured paint colour. See shared `RE-067/report.md` and private `RE-067/` for the comparison.
+
+## Earlier sector experiments
+
 - RE-065: replay accepts `--effort xhigh` and `--model`. GPT-6.2-Astra found all 99 v22 stall marks but handicap outline IoU fell from .80 to .32 and the curved apron from .75 to .53. See private `RE-065/` and shared `RE-065/report.md`.
 - RE-062: `pipeline/v3/lines/replay/` stages a cold Codex trace and source-first review, renders explicit lines and grids, and compares direct geometry with legacy handicap reconstruction. Inputs are documented in `replay/`; evaluation and pictures are described in shared `RE-062/report.md`.
 - RE-060: added `python -m pipeline.v3.lines.v22method`, ChatGPT's Fraser v22 tracing method as one cold command (inventory, ticked crops, colour boosts, model reads / code draws, handicap subroutine ported from spec v2.2 and the recovery zip's scripts, six built-in checks, up to 5 rounds, county / drone / Google evidence rated by held-out checks), plus a separate grader `v22method/grade/` (the only code reading v22). Fraser final cold run vs v22 / RE-054: handicap stripes match v22 on the left (0.3°, +2%) and right (3.2°, -0.2%) groups, centre fails (spacing -19.6%, paint mostly under cars); group outline IoU 0.48-0.55, so no group matches v22's outline; stall lines 99/0/6 (RE-054 99/0/5) with larger end error; wedges 15/0/0, IoU 0.76 (RE-054 0.77); sign zones 1/3/0 because the building-corner access areas are filed as a handicap group. Placed on the drone photo with `lines loop --trace`; Baldwin Commons ran unchanged on Google satellite. Report: shared `RE-060/report.md`, pictures in private `RE-060/`.
-## Earlier sector experiments
-
 - RE-061: whole-lot autotrace on Fraser. Tracer fixes in `autotrace` (`--fixes`; default `tips,hidden_ends`; Z2 with the RE-059 box 14/16, 1 false, median 4.6 in vs RE-059 14/16, 2 false, 6.2 in; soft wires and junctions made Z2 worse and are off). New `python -m pipeline.v3.lines.autotrace.lot`: sectors sized from the aerial trace's measured rows (202 on Fraser), capped child process per box with a restartable `progress.json`, join across sector edges, aerial cross-check, refit and keep/flag by self F >= 0.83 plus at least 3 stripes drawn, RE-058-format marks rendered with RE-058's renderer, review pictures. Fraser: 40 zones, 9 kept, 31 flagged; 16 of 31 aerial zones found, 15 aerial only (4 under vehicles, 2 out of frame, 9 not detected, incl. the faint blue handicap hatching). See private `RE-061/report.md`.
 - RE-059: added `python -m pipeline.v3.lines.autotrace`, a tracer for one wedge or striped zone that finds paint on the full-size photo, fits the outline and evenly spaced stripes, grades itself (share of paint explained, share of drawn line on paint), fixes and repeats up to 8 rounds, and keeps the best round; plus a scorer against a hand-read answer key. Fraser Z2: 14 of 16 visible marks found, 2 false marks (1.7 ft each), end error median 6.2 in, max 28 in; misses are A's wire-crossed top edge and stripe A5. Self-grade separates broken traces from good ones but not good from best. Private `RE-059/report.md`.
 - RE-058: added `python -m pipeline.v3.lines.natural`, general tools for Fraser lines that look painted on. Paint is drawn top-down with a fixed yellow and blue palette and slab-grain wear. Layer order is slab, paint, standing objects, wires; paint stops 3 in short of bases. The hidden lamp base O12 was replaced in `slab_v2`. Wedges, curb zones and handicap groups are rebuilt from GPT points snapped to the real paint. Line ends are measured, and blocked ends take agreeing neighbours' length. Arrows are moved onto their own paint. A reviewer kit covers planted mistakes, three crops per region, scoring along the planted line, a diagnostic overlay and key crops. Loop fixes in `loop/` and `finish/`: unpainted curb edges are never drawn, trace notes send zones to the point rebuild, curb zones get the photo correction, the stripe F-score no longer rewards fewer stripes, every zone gets a match point or a local fit, and lot-outline cuts are flagged. Fresh-context reviewers ran 3 fix rounds plus a final re-review: real-region findings went 73, 53, 49, 54, and plants were caught 3, 5, 3, 3 of 6. Deliverables and report are in private `RE-058/`; 51 tests pass.
@@ -226,6 +233,7 @@
 - RE-071: numeric registration and color checks do not certify rebuilt curb, stripes, wheel stops or retained cars. Native crop review vetoed two of four groups on the second attempt; the removed areas that passed still need listing review. The blur and segmentation of small clutter remain open.
 - RE-070's Baldwin cleanup removed the passing van but still needs review for residual road marks, soft brick and disputed removal targets. The second judging round improved daylight outcome agreement from 18/29 to 25/30; it did not produce a second cleanup render.
 - RE-068 is an overlay feasibility test. Detector support is sparse under cars and wires and on faint or distant paint. The held-out errors cover only matched segments; grouped translation cannot fix wrong shapes or lengths, and the basic occlusion masks do not certify hidden paint.
+- RE-076 is review-only. The inter-mark crossing guard can withhold a real row divider at a stall-line junction; whole-source winners can retain internal junction errors. Hidden fills and faint fragments still need review.
 - The replay line auditor trusts the trace's row assignments and striped-zone outlines. A short zone intrusion, white label or shifted lattice slot can be valid paint. Treat flags as leads for image review, never as automatic deletions.
 - RE-060's `v22method` does not meet its Fraser pass bar. Handicap outlines reach IoU 0.48-0.55 against v22 (per-row cells where v22 draws one aisle through two rows); the centre group's spacing is 20% too fine when no source passes and the model's read sets it; stall-line ends are worse than RE-054 (median 0.71 vs 0.50 ft); hatched access areas tied to no stall row are filed as a handicap group (v22 calls them sign zones). The session lets the model write a group's grid directly (H1 and H4 in round 5 skipped the source rating); `hatchfit.support_stats` divides by a MAD spread that collapses on sparse thin-mark signals (no graded choice depended on it). The county aerial (0.18 ft/px) does not resolve handicap hatch; Google needs a managed Chrome session (`--handicap-google`). Proven on Fraser (graded) and Baldwin Commons (looked at only).
 - RE-061's whole-lot autotrace keeps only 9 of 40 zones on Fraser (8 of 31 aerial zones). The tracer's result moves with the box around a zone (the same zone grades 0.67 to 0.92), self F cannot separate near-tied traces (Z2's right wedge: a 0.866 refit trace with a false shape beat a 0.862 scan trace that matched the key), faint thin blue handicap hatching is not detected (Z26-30, Z33), and faded light blue passes the yellow colour gate (Z31). Its painted render replaces every RE-058 zone with kept autotrace marks only, so it has far fewer zones than RE-058 and is not a client image.
