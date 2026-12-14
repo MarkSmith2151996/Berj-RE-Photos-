@@ -17,6 +17,8 @@
 
 ## Architecture
 
+- The overlay-only line magnet aligns whole aerial groups to same-kind drone strokes and native thin-strip evidence, then merges the layers with a whole-zone rule and provenance receipts.
+
 - A small-frame parking-line experiment keeps drone and aerial vector layers independent through strip-gated matching, validates a bounded camera correction on withheld lines, and compares new geometry with a per-row/zone prior.
 
 - The parking-line champion loop joins tile winners, audits visible pavement against native strip evidence, and accepts local edits after two reversed blind votes and a no-regression coverage check.
@@ -64,6 +66,8 @@
 - The drone-only sector replay gives a cold Codex session each rectified crop and an oblique view of the same drone exposure. A separate parent comparison uses placed aerial geometry and the strip detector to audit matches without merging either trace.
 
 ## File Map
+
+- `pipeline/v3/lines/magnet/`: whole-image pose search, stripe clipping, merge, vector ledger, detector audit, and blind-sector cards. See its `README.md` for the CLI.
 
 - `pipeline/v3/lines/{twolayer,twolayer_run}.py`: same-line matching, compact camera correction, blind row guard and shared vector exports. `TWOLAYER.md` documents the private-input CLI.
 
@@ -154,6 +158,10 @@
 
 ## Last 10 Changes
 
+- RE-081: measured stages 1–6 on all 23 Pattah photos without changing the pipeline. Twenty-one reached self-check; every photo received a blind grade. See shared `RE-081/report.md` for the ranked weaknesses and private review pictures.
+
+- RE-080: reproduced the frozen line magnet and ran the overlay comparison on Fraser, Baldwin Commons and the Footlocker holdout. See shared `RE-080/report.md` for measures, blind sector votes and private pictures.
+
 - RE-079: tested same-line matching, a held-out camera correction and the row guard on three small frames. Matching removed doubles but lost detector coverage on both comparison frames. Fraser kept the best prior in each scope. See shared `RE-079/report.md` and the private review plates.
 
 - RE-077: ran a seven-sector blind line challenge loop on Fraser and replayed the same methods on Baldwin Commons and the Footlocker holdout. Shared `RE-077/report.md` records the coverage results and private review plates.
@@ -169,9 +177,6 @@
 - RE-073: added the plan-driven slab and reviewed both runs with scene Pass C. Baldwin cleared more targets than RE-071; Fraser failed all four primary regression measures and remains on the RE-056 baseline. See shared `RE-073/report.md` and private comparisons.
 
 - RE-072: merged four sectors for review. Strip support rose from 54/138 to 72/140; nine visible separators failed the distance check. See shared RE-072/report.md.
-
-- RE-071: switched on-property vehicles and hard removals to whole-object spot repair and reran the B2 plan on RE-055 daylight. The gray SUV, pickup and collection bin were removed; two groups rolled back after both attempts. See the shared report and private `RE-071/` crops and final Pass C.
-- RE-070: added the whole-photo scene judge and linked its daylight plan to front-half masks and scoped clear. See shared `RE-070/report.md` for the blind grading and cleanup review.
 
 ## Earlier sector experiments
 
@@ -240,6 +245,10 @@
 - `CT-039`: scaffolded the repository with README, STATUS, agent prompts, edit schema, setup guide, `.gitignore`, and bootstrap script for GIMP MCP worker setup.
 
 ## Known Issues
+
+- RE-081: the self-check missed or buried visible defects across the Pattah set. Daylight halos and uneven lot fill also recur; the extreme Jefferson panorama did not produce a lot outline.
+
+- RE-080: open zone outlines cannot be used to trim stripe ends reliably. Check the coverage and blind verdicts against the prior before adopting the overlay.
 
 - RE-079: losing detector coverage while deduplicating blocks automatic promotion. The local warp did not measurably improve held-out distance on the centre frame; the edge-row check had one held-out match and worse coverage after re-pairing.
 
