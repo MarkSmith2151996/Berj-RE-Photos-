@@ -17,6 +17,10 @@
 
 ## Architecture
 
+- A small-frame parking-line experiment keeps drone and aerial vector layers independent through strip-gated matching, validates a bounded camera correction on withheld lines, and compares new geometry with a per-row/zone prior.
+
+- The parking-line champion loop joins tile winners, audits visible pavement against native strip evidence, and accepts local edits after two reversed blind votes and a no-regression coverage check.
+
 - Blind marking review aligns aerial groups rigidly to source paint, ballots matched markings on the native oblique photo, and exports single-owner review vectors without rebuilding the source geometry.
 
 - Drone-led line review combines cold sector traces with placed inventory and independent detector tiles in ground feet.
@@ -61,9 +65,14 @@
 
 ## File Map
 
+- `pipeline/v3/lines/{twolayer,twolayer_run}.py`: same-line matching, compact camera correction, blind row guard and shared vector exports. `TWOLAYER.md` documents the private-input CLI.
+
+- `pipeline/v3/lines/champion/`: whole-lot baseline, missing-paint and extras audit, challenger generation, restartable blind voting, held-out replay and vector exports. See its README for commands.
+
 - `pipeline/v3/lines/grade/`: staged blind review CLI, rigid marking alignment, native strip scores, cold ballots and late-reveal pictures. See its README for data and commands.
 
 - `pipeline/v3/front/zone2.py`: three-zone frozen-plate experiment with separate discovery, per-object trials, visual acceptance, and lossless pixel proof.
+- `pipeline/v3/front/trash.py`: downstream zone-2 copy fill and registered rubber-only donor swap; uses a private OpenCV contrib environment, explicit joint/paint protection, two-scale visual checks and lossless containment receipts.
 
 - `pipeline/v3/lines/lead/`: jobs and settings, evidence tiles, geometry, run, pictures and synthetic tests.
 
@@ -145,6 +154,12 @@
 
 ## Last 10 Changes
 
+- RE-079: tested same-line matching, a held-out camera correction and the row guard on three small frames. Matching removed doubles but lost detector coverage on both comparison frames. Fraser kept the best prior in each scope. See shared `RE-079/report.md` and the private review plates.
+
+- RE-077: ran a seven-sector blind line challenge loop on Fraser and replayed the same methods on Baldwin Commons and the Footlocker holdout. Shared `RE-077/report.md` records the coverage results and private review plates.
+
+- RE-078: ran the front and whole-frame cleanup comparison, added gated copy fill and rubber-only road trials, and published source-first comparisons in the private review repo. Frozen RE-055 plus accepted local edits is the better Baldwin candidate; see shared `RE-078/report.md` for holds and comparison grades.
+
 - RE-076: blind-graded 17 pairs in Fraser sector 3. The aerial won the white wedge beside the pad; the drone won under the sign and on the blue access hatch. See shared `RE-076/report.md`, `graded.json`, and private plates.
 
 - RE-075: ran the three-zone Baldwin crop on frozen RE-055. The van and two sidewalk scraps passed; tire traces and cartons were held after visual review. Pixel proof and comparison are in shared `RE-075/` and the private review repo.
@@ -157,11 +172,13 @@
 
 - RE-071: switched on-property vehicles and hard removals to whole-object spot repair and reran the B2 plan on RE-055 daylight. The gray SUV, pickup and collection bin were removed; two groups rolled back after both attempts. See the shared report and private `RE-071/` crops and final Pass C.
 - RE-070: added the whole-photo scene judge and linked its daylight plan to front-half masks and scoped clear. See shared `RE-070/report.md` for the blind grading and cleanup review.
-- RE-069: compared four independent drone sectors with the placed aerial trace. The sign's blue arc and bars and exposed centre-row fragments were recoverable. Far-sector coverage was weak; treat drone marks as candidate evidence, not an automatic merge. See shared `RE-069/report.md` and the private comparison plates.
-- RE-068: placed RE-067 on the Fraser drone photo with grouped autotrace; shared `RE-068/report.md`, `placed.json` and vector overlays accompany the private before/after photos.
-- RE-067: fixed the replay Codex Python toolbox and added a locked-geometry retrace, source-gated shape repair and measured paint colour. See shared `RE-067/report.md` and private `RE-067/` for the comparison.
 
 ## Earlier sector experiments
+
+- RE-069: compared four independent drone sectors with the placed aerial trace. The sign's blue arc and bars and exposed centre-row fragments were recoverable. Far-sector coverage was weak; treat drone marks as candidate evidence, not an automatic merge. See shared `RE-069/report.md` and the private comparison plates.
+- RE-068: placed RE-067 on the Fraser drone photo with grouped autotrace; shared `RE-068/report.md`, `placed.json` and vector overlays accompany the private before/after photos.
+
+- RE-067: fixed the replay Codex Python toolbox and added a locked-geometry retrace, source-gated shape repair and measured paint colour. See shared `RE-067/report.md` and private `RE-067/` for the comparison.
 
 - RE-065: replay accepts `--effort xhigh` and `--model`. GPT-6.2-Astra found all 99 v22 stall marks but handicap outline IoU fell from .80 to .32 and the curved apron from .75 to .53. See private `RE-065/` and shared `RE-065/report.md`.
 - RE-062: `pipeline/v3/lines/replay/` stages a cold Codex trace and source-first review, renders explicit lines and grids, and compares direct geometry with legacy handicap reconstruction. Inputs are documented in `replay/`; evaluation and pictures are described in shared `RE-062/report.md`.
@@ -223,6 +240,12 @@
 - `CT-039`: scaffolded the repository with README, STATUS, agent prompts, edit schema, setup guide, `.gitignore`, and bootstrap script for GIMP MCP worker setup.
 
 ## Known Issues
+
+- RE-079: losing detector coverage while deduplicating blocks automatic promotion. The local warp did not measurably improve held-out distance on the centre frame; the edge-row check had one held-out match and worse coverage after re-pairing.
+
+- A stalled champion pass does not certify full visible-paint coverage. Check `residual.json` for positive and uncertain photo crops; hidden fills are predictions.
+
+- RE-078: copy fill can erase small isolated scraps, but can also break brick/sidewalk seams or blur joints. Genuine skid trials can keep traces or cause visible patched texture even with protected paint and joint pixels. Large-frame add-only discovery timed out on the Fraser replay. The stricter cross-property release gate has not passed.
 
 - RE-074: line review still flags obstruction overlaps, open painted borders and 21 visible stall residuals above tolerance.
 
