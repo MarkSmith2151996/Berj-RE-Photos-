@@ -13,7 +13,7 @@ import cv2 as cv
 import numpy as np
 from PIL import Image, ImageDraw
 
-from .common import dump, image, load, mask, sha, write
+from .common import dump, image, inside_repo, load, mask, sha, write
 from .masks import CLASSES, class_maps, ellipse, outlines
 from ..cleanslate import concrete
 from ..judge.codex import Codex
@@ -53,7 +53,7 @@ def contours(m: np.ndarray, origin=(0, 0)) -> list:
 
 
 def prepare(a) -> None:
-    run = a.baseline.resolve() / 'run'
+    run = a.run.resolve() if a.run else a.baseline.resolve() / 'run'
     original = a.original.resolve(strict=True)
     daylight_file = run / '01-daylight/daylight.png'
     master_file = run / '05-condition/master.png'
@@ -75,7 +75,7 @@ def prepare(a) -> None:
     # depth/footprint and its outer ring support street, never override the lot.
     street, concrete, grass = map(CLASSES.index, ('street', 'concrete', 'grass'))
     settled = load(run/'03-masks/masks.json')
-    for island in settled['vehicle_islands_dropped']:
+    for island in settled.get('vehicle_islands_dropped', []):
         region = c.sl(island['box'])
         classes[region][traced_lot[region] & ~lot[region]] = CLASSES.index(island['ground'])
     de_file = run/'03-masks/detections.json'
@@ -115,17 +115,19 @@ def prepare(a) -> None:
     overlay(frozen[view], zones, out/'zones.jpg')
     overlay(day[view], zones, out/'source-zones.jpg')
 
+    changed = np.any(cv.absdiff(day[view], frozen[view]) > 12, axis=2)
     for row in detected:
         body = raster(row['polygons'], zones.shape)
         row['zone_pixels'] = [int((body & (zones == i)).sum()) for i in range(1, 4)]
-        row['baseline_change_share'] = float((np.max(cv.absdiff(day[view], frozen[view]), axis=2)[body] > 12).mean())
+        row['baseline_change_share'] = float(changed[body].mean())
     dump(out/'detector.json', detected)
     # Surface branch: the RE-071/plan close-minus-source test picks trace pixels,
     # while small compact light/chroma residuals pick debris against local material.
     # Discard long narrow straight structures instead of flattening joints/curbs.
     anomalies = surface_find(frozen[view], classes, (zones == 2) & ~blocked)
     dump(out/'anomaly.json', anomalies)
-    numbered(frozen[view], zones, anomalies, out/'surface-proposals.jpg', 'Surface proposals')
+    # Native crops remain readable and avoid unbounded image height on large photos.
+    surface_cards(frozen[view], anomalies, out/'surface-cards')
     dump(out/'inputs.json', dict(box=a.box, master=str(master_file), master_sha256=sha(master_file),
          original_sha256=sha(original), daylight=str(daylight_file), daylight_sha256=sha(daylight_file),
          outline=str(lot_file), outline_sha256=sha(lot_file), settled_lot=str(settled_file),
@@ -173,6 +175,27 @@ def surface_find(src: np.ndarray, classes: np.ndarray, allowed: np.ndarray) -> l
     return [dict(row, id=f'B{i:02d}') for i, row in enumerate(rows, 1)]
 
 
+def surface_cards(src, rows, out, *, columns=8, per_card=96, cell=(112, 86)):
+    out.mkdir(exist_ok=True)
+    photo = Image.fromarray(src[:, :, ::-1])
+    w, h = cell
+    for offset in range(0, len(rows), per_card):
+        page = rows[offset:offset+per_card]
+        sheet = Image.new('RGB', (columns*w, ((len(page)+columns-1)//columns)*h), '#202020')
+        draw = ImageDraw.Draw(sheet)
+        for i, row in enumerate(page):
+            x, y, r, b = row['box']
+            cx, cy = (x+r)//2, (y+b)//2
+            xx, yy = (i % columns)*w, (i//columns)*h
+            l, t = cx-w//2+3, cy-(h-20)//2
+            patch = photo.crop((l, t, l+w-6, t+h-20))
+            sheet.paste(patch, (xx+3, yy+17))
+            draw.rectangle((xx+3+max(0, x-l), yy+17+max(0, y-t),
+                            xx+3+min(w-7, r-l), yy+17+min(h-21, b-t)), outline='#ffb845')
+            draw.text((xx+4, yy+2), f"{row['id']} {row['surface'][:3]}", fill='white')
+        sheet.save(out/f'page-{offset//per_card+1:03}.jpg', quality=94)
+
+
 def numbered(src: np.ndarray, zones: np.ndarray, rows: list, path: Path, title: str) -> None:
     w, h = src.shape[1::-1]
     im = Image.new('RGB', (w, h + 24 + 17 * ((len(rows)+1)//2)), '#232323')
@@ -217,8 +240,25 @@ def judge(a) -> None:
     names = ['reference.jpg', 'zones.jpg', 'source.jpg', 'source-zones.jpg']
     backend = Codex(a.out/'judges', vision_limit=2, generation_limit=0,
                     reasoning_effort='medium', vision_timeout=210)
-    result, receipt = backend.vision(a.out/'judges/add', [a.out/n for n in names], DISCOVER)
-    dump(a.out/'add-only.json', dict(result=result, receipt=receipt))
+    paths = [a.out/n for n in names]
+    with Image.open(paths[0]) as photo:
+        native = photo.size
+    size = native
+    if max(native) > a.max_side:
+        scaled = a.out/'judge-previews'
+        scaled.mkdir(exist_ok=True)
+        for p in paths:
+            with Image.open(p) as im:
+                im.thumbnail((a.max_side, a.max_side), Image.Resampling.LANCZOS)
+                size = im.size
+                im.save(scaled/p.name, quality=92)
+        paths = [scaled/n for n in names]
+    result, receipt = backend.vision(a.out/'judges'/('add' if size == native else 'preview'), paths, DISCOVER)
+    for row in result.get('add', []):
+        if size != native and len(row.get('box', [])) == 4:
+            row['preview_box'] = row['box']
+            row['box'] = [round(v*native[i%2]/size[i%2]) for i,v in enumerate(row['box'])]
+    dump(a.out/'add-only.json', dict(result=result, receipt=receipt, native_size=native, judged_size=size))
     if receipt.get('error'):
         raise ValueError(receipt['error'])
 
@@ -292,6 +332,11 @@ scale, viewpoint and any flat gray border. This is a single-object photo retouch
 def spot_trial(a) -> None:
     meta, full, zones = frame_data(a.out)
     view = c.sl(meta['box'])
+    if a.source:
+        src = image(a.source)
+        if src.shape != full.shape or (np.any(src[view] != full[view], axis=2) & (zones != 2)).any():
+            raise ValueError('Spot source does not match the prepared photo outside editable pixels')
+        full = src
     old = full[view]
     row = next(t for t in load(a.targets) if t['id'] == a.target)
     raw_body = raster(row['polygons'], zones.shape)
@@ -302,7 +347,7 @@ def spot_trial(a) -> None:
     core = raw_core & (zones == 2)
     if not core.any() or body.sum() < .95 * raw_body.sum():
         raise ValueError('Whole target is not contained in editable zone 2')
-    if not re.fullmatch(r'[A-Z][0-9]{2,3}', row['id']):
+    if not re.fullmatch(r'[A-Z][0-9]{2,4}', row['id']):
         raise ValueError('Unsafe target ID')
     job = a.out/'spots'/row['id']
     job.mkdir(parents=True, exist_ok=True)
@@ -328,6 +373,9 @@ def spot_trial(a) -> None:
     in_crop = clear.crop(core, (fx, fy, fr, fb))
     fixed = clear.crop(np.ones(full.shape[:2], bool), frame) & ~c.dilate(in_crop, 4)
     prompt = SPOT
+    if a.road_donor:
+        prompt += ('\nThe target is fresh rubber on the roadway. Preserve every line, joint and crack; '
+                   'remove the curved rubber only. Do not smooth the pavement.')
     guide = ref.copy()
     if a.attempt == 1:
         guide[in_crop] = np.round(.60*guide[in_crop] + .40*np.array([228, 0, 228])).astype(np.uint8)
@@ -357,6 +405,25 @@ def spot_trial(a) -> None:
         verdict['registration_p90_px'] = fit['p90']
         if not np.isfinite(fit['p90']) or fit['p90'] > 4 or not valid[in_crop].all():
             raise ValueError('Incomplete registered coverage or landmark p90 above 4 px')
+        if a.road_donor:
+            # Rubber compositing is separate; supply the registered colour field
+            # around the mark as well as in it, for estimating a clean-road offset.
+            donor_box = tuple(row['box'])
+            basin = clear.crop(np.ones(old.shape[:2], bool), donor_box)
+            lx, ly, lr, lb = donor_box
+            support = valid[ly-fy:lb-fy, lx-fx:lr-fx]
+            if support.shape != basin.shape or not support.all():
+                raise ValueError('Road donor does not cover the entire evaluated road box')
+            donor = full.copy()
+            xx, yy = meta['box'][:2]
+            donor[yy+ly:yy+lb, xx+lx:xx+lr] = aligned[ly-fy:lb-fy, lx-fx:lr-fx]
+            dpath = dest/'road-donor.png'
+            write(dpath, donor)
+            dump(dest/'road-audit.json', dict(accepted=True, registration_p90_px=fit['p90'],
+                 aligned_sha256=sha(dpath), source_sha256=sha(a.source or Path(meta['master'])),
+                 generation_sha256=sha(raw), box=list(donor_box)))
+            dump(job/f'{dest.name}-check.json', verdict)
+            return
         tile = aligned[y-fy:b-fy, x-fx:r-fx]
         # Project the registered tile into a padded local review box. Outside
         # the clipped alpha mask the original frozen pixel bytes are retained.
@@ -398,8 +465,8 @@ def local_trials(a) -> None:
     meta, full, zones = frame_data(a.out)
     view = c.sl(meta['box'])
     old = full[view]
-    prior = image(a.road_donor)
-    if full.shape != prior.shape:
+    prior = image(a.road_donor) if a.road_donor else None
+    if prior is not None and full.shape != prior.shape:
         raise ValueError('Prior trace donor is not at the frozen photo scale')
     surfaces = cv.imread(str(a.out/'surfaces.png'), 0)
     occupied = np.zeros(zones.shape, bool)
@@ -413,6 +480,8 @@ def local_trials(a) -> None:
         body = raster(row['polygons'], zones.shape) & (zones == 2)
         x, y, r, b = bounds(body)
         if route == 'trace':
+            if prior is None:
+                raise ValueError('The trace trial requires --road-donor')
             street = (surfaces == CLASSES.index('street')) & (zones == 2)
             ref_g, prior_g = [cv.cvtColor(j, cv.COLOR_BGR2GRAY).astype(np.float32) for j in (old, prior[view])]
             # RE-071 trace rule: positive registered donor difference, scoped to
@@ -501,7 +570,7 @@ def render(a) -> None:
     for row in rows:
         key = row['id']
         verdict = decisions.get(key, {})
-        row['status'] = verdict.get('status') or ('weed flag; kept' if row.get('action') == 'flag' else 'frozen clear already removed')
+        row['status'] = verdict.get('status') or ('flagged; kept' if row.get('action') == 'flag' else 'not selected; no edit by this stage')
         if 'reason' in verdict:
             row['reason'] = verdict['reason']
         if 'file' not in verdict:
@@ -580,12 +649,15 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest='command', required=True)
     p0 = sub.add_parser('prepare')
-    p0.add_argument('--baseline', type=Path, required=True)
+    run = p0.add_mutually_exclusive_group(required=True)
+    run.add_argument('--baseline', type=Path)
+    run.add_argument('--run', type=Path)
     p0.add_argument('--original', type=Path, required=True)
     p0.add_argument('--box', type=int, nargs=4, required=True)
     p0.add_argument('--out', type=Path, required=True)
     p0 = sub.add_parser('judge')
     p0.add_argument('--out', type=Path, required=True)
+    p0.add_argument('--max-side', type=int, default=2048)
     p0 = sub.add_parser('footprints')
     p0.add_argument('--out', type=Path, required=True)
     fp = p0.add_mutually_exclusive_group(required=True)
@@ -597,10 +669,12 @@ def main() -> None:
     p0.add_argument('--target', required=True)
     p0.add_argument('--attempt', type=int, choices=(1, 2), required=True)
     p0.add_argument('--refine-with', type=Path)
+    p0.add_argument('--source', type=Path, help='Optional approved zone-2 master for the donor input')
+    p0.add_argument('--road-donor', action='store_true', help='Write aligned donor and receipt, not a composited patch')
     p0 = sub.add_parser('local')
     p0.add_argument('--out', type=Path, required=True)
     p0.add_argument('--targets', type=Path, required=True)
-    p0.add_argument('--road-donor', type=Path, required=True)
+    p0.add_argument('--road-donor', type=Path)
     p0.add_argument('--van-mask', type=Path)
     p0 = sub.add_parser('render')
     p0.add_argument('--out', type=Path, required=True)
@@ -609,7 +683,7 @@ def main() -> None:
     p0 = sub.add_parser('review')
     p0.add_argument('--out', type=Path, required=True)
     a = p.parse_args()
-    if 'baseline' in (part.lower() for part in a.out.resolve().parts):
+    if inside_repo(a.out) or 'baseline' in (part.lower() for part in a.out.resolve().parts):
         p.error('outputs cannot be written inside a baseline tree')
     {'prepare': prepare, 'judge': judge, 'footprints': footprints, 'spot': spot_trial,
      'local': local_trials, 'render': render, 'review': review}[a.command](a)

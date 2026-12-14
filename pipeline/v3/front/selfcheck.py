@@ -2,17 +2,24 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 
 from pipeline.v3.inspect import v3
 from pipeline.v3.inspect.run import detect
 
-from .common import Run, dump, load, mask, px, sha
+from .common import Run, StageError, dump, image, load, mask, px, sha
 from .masks import weights
 
 
 def inspect(run: Run) -> dict:
     folder, masks, clear, cond = (run.dir(k) for k in ('inspect', 'masks', 'clear', 'condition'))
-    result = cond / 'master.png'
+    result = Path(run.options.get('inspect_image', cond / 'master.png')).resolve()
+    if image(result).shape[:2] != run.shape:
+        raise StageError('inspect_image must be in the native photo frame')
+    edit_path = Path(run.options.get('inspect_edit', clear / 'edit.png')).resolve()
+    active = mask(edit_path)
+    if active.shape != run.shape:
+        raise StageError('inspect_edit must be in the native photo frame')
     s = run.s
     rows = load(masks / 'detections.json')['detections']
     if (masks / 'objects.json').exists():       # temporary objects the vision model listed
@@ -20,9 +27,9 @@ def inspect(run: Run) -> dict:
     items = {i['id']: i for i in load(masks / 'items.json')}
     targets = [dict(r, decision=items[r['id']]['decision']) for r in rows if r['id'] in items]
     dump(folder / 'base_detections.json', dict(image_sha256=sha(run.base), detections=targets))
-    detect(result, weights(), mask(clear / 'edit.png'), folder / 'result_detections.json')
+    detect(result, weights(), active, folder / 'result_detections.json')
     layers = [dict(row, path=str(cond / row['path'])) for row in load(cond / 'condition.json')['layers']]
-    spec = dict(base=str(run.base), result=str(result), edit=str(clear / 'edit.png'), lot=str(masks / 'lot.png'),
+    spec = dict(base=str(run.base), result=str(result), edit=str(edit_path), lot=str(masks / 'lot.png'),
                 paint=str(masks / 'paint.png'), fixtures=str(clear / 'keep.png'), grass=str(masks / 'grass.png'),
                 objects=str(masks / 'body.png'), condition=str(masks / 'water.png'), signs={}, layers=layers,
                 base_detections=str(folder / 'base_detections.json'), result_detections=str(folder / 'result_detections.json'),
@@ -41,7 +48,6 @@ def inspect(run: Run) -> dict:
         from pipeline.v3.inspect.checks import sl
         from pipeline.v3.inspect.run import bbox, windows
         from pipeline.v3.inspect.vision import review
-        active = mask(clear / 'edit.png')
         vicinity = dilate(active, 120)
         tiles = [b for b in windows(active.shape, bbox(active, 120), 720, 540) if vicinity[sl(b)].any()]
         batches = (len(tiles) + 3) // 4

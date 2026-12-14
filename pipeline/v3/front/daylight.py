@@ -66,6 +66,9 @@ RECIPES = dict(general=RECIPE_GENERAL, lights=RECIPE_GENERAL_LIGHTS)
 
 def daylight(run: Run, prompt: str | None = None, reference: Path = SKY_REFERENCE) -> dict:
     folder = run.dir('daylight')
+    reference = Path(run.options.get('sky_reference', reference)).resolve()
+    if not reference.is_file():
+        raise StageError(f'Sky reference missing: {reference}; pass --option sky_reference=/private/reference.jpg')
     name = str(run.options.get('daylight_recipe', 'general'))
     if prompt is None:
         if name not in RECIPES:

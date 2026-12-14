@@ -71,6 +71,24 @@ Rules the runner applies with no hand step (each measured on the photo itself, n
 
 Replay without spending generations: `--daylight-raw`, `--colormap` and `--plate` take an existing daylight generation, colour map and registered cleared plate.
 
+If the default sky reference has been archived outside the checkout, pass `--option sky_reference=/private/reference.jpg`. To inspect a post-cleanup image against the original front-half evidence, run `--stages inspect --redo inspect --option inspect_image=/private/final.png --option inspect_edit=/private/edit-union.png` in a private replay. The optional edit mask should include the front-half mask and the accepted additional edits.
+
+## Whole-frame cleanup and trash
+
+```bash
+python -m pipeline.v3.front.zone2 prepare --run "$front" --original "$raw" --box 0 0 "$width" "$height" --out "$z2"
+python -m pipeline.v3.front.zone2 judge --out "$z2"
+python -m pipeline.v3.front.zone2 footprints --out "$z2" --targets "$footprints"
+python -m pipeline.v3.front.zone2 local --out "$z2" --targets "$targets"
+python -m pipeline.v3.front.zone2 render --out "$z2" --targets "$targets" --decisions "$decisions"
+PYTHONPATH=. run-capped 6G .deps/trash/bin/python -m pipeline.v3.front.trash \
+  --image "$z2/master.png" --zones "$z2/zones.png" --targets "$trash_targets" --protect "$paint_and_joints" --out "$trash_out"
+```
+
+`prepare` uses the settled lot, detector cache and class map; review the paged `surface-cards/` alongside detector rows and the add-only results before authoring target geometry. Try a same-surface copy first, then `zone2 spot` if copying fails. `footprints` can move only a traced standing object's own pixels to editable ground after a concrete-contact check. Render accepts only selected patches contained in the editable zone and reports exact lossless differences.
+
+Use a gitignored venv with `opencv-contrib-python-headless scipy Pillow` for trash. Its JSON target array takes `id`, `kind`, a tight native half-open `box`, and route `copy`, `rubber` or `hold`. All boxes are excluded as copy donors, even held targets. `copy` ranks twelve shift-map variants by clean side/below Lab distance. For `rubber`, create an aligned donor using `zone2 spot --source "$z2/master.png" --road-donor`; include `donors` entries with `image` and `audit` paths. Also supply a photo-frame mask of observed lane paint and joints. Rubber compositing removes only locally darker donor-supported pixels, after accounting for donor tone. Named options can be overridden with `--settings SETTINGS.json`; defaults and attempt-level evidence are written to `trash.json`. At most two distinct candidates are reviewed at both 100% and 200%; rejection retains input bytes. Apply the same settings across properties.
+
 ## Scene judge
 
 ```bash
