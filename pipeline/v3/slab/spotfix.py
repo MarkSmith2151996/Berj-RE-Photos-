@@ -140,6 +140,180 @@ def prepare(photo, folder, dest, evidence=None):
     return spec
 
 
+LEFT_SHARE = .10     # share of a removed object's footprint the cleared lot still shows as something other than pavement
+LEFT_GAP = .02       # share of its footprint no accepted clear tile covered (the daylight base, object and all)
+
+
+def leftover_measures(base, cleared, body, shadow, gaps, clean, ident, s, surface=None, skip=None):
+    """What the lot clear left of one removed object, read inside its own footprint (body and shadow).
+
+    ``clean`` is cleared pavement nothing was removed from. A footprint pixel is left over when the
+    cleared lot there holds a dark or light blob narrower than the object itself: a black-hat or
+    top-hat at the object's short side, above 3.5 times that measure's robust spread on the clean
+    pavement around it (wheels, a dark smear, a ghost of the body, a shadow kept). A step between two
+    surfaces (asphalt meeting a walk or an older slab) is not a blob and does not count. Pieces
+    smaller than a wheel would be are left out. Also measured: the share of the footprint no clear
+    tile covered, and how much of the object's own fine structure the cleared lot still shows.
+    Only the footprint on the lot ``surface`` is read for blobs (what stood against a wall or on
+    grass is not pavement), and before reading, everything around that is not clean pavement (paint,
+    kept things, other ground) is filled with the clean pavement's own smoothed level, so a stripe
+    or a walk beside the object does not make the pavement between look like a blob.
+    A shadow the masks stage did not trace (it lies past the traced shadow) stays behind as a dark
+    blob beside the body: dark blobs are also read in a ring half the body's short side wide, and
+    count when they touch the footprint; the footprint returned grows to take them in.
+    """
+    from ..front.clear import structure_kept
+
+    core = (body == ident) | (shadow == ident)
+    ys, xs = np.nonzero(core)
+    if not ys.size:
+        return None
+    if surface is None:
+        surface = np.ones(core.shape, bool)
+    if skip is not None:        # paint and kept fixtures inside the footprint are not pavement either
+        surface = surface & ~skip
+    h, w = core.shape
+    x0, y0, x1, y1 = xs.min(), ys.min(), xs.max() + 1, ys.max() + 1
+    size = max(x1 - x0, y1 - y0)
+    own = body == ident
+    bys, bxs = np.nonzero(own)
+    reach = max(3, round(.5 * min(np.ptp(bxs) + 1, np.ptp(bys) + 1))) if bys.size else 0
+    pad = max(8, size, reach + 4)
+    l, t, r, b = max(0, x0 - pad), max(0, y0 - pad), min(w, x1 + pad), min(h, y1 + pad)
+    window = np.s_[t:b, l:r]
+    part, open_ground = core[window] & surface[window], clean[window] & ~core[window]
+    ring = (c.dilate(own[window], reach) & ~core[window] & surface[window]) if reach else np.zeros_like(part)
+    read = part | ring
+    if open_ground.sum() < 50:
+        open_ground = clean[window]
+    level = cv.medianBlur(cv.cvtColor(cleared[window], cv.COLOR_BGR2LAB)[..., 0], 3).astype(np.float32)
+    ok = open_ground.astype(np.float32)
+    sigma = max(4.0, size / 2)
+    fill = cv.GaussianBlur(level * ok, (0, 0), sigma) / np.maximum(cv.GaussianBlur(ok, (0, 0), sigma), 1e-3)
+    fill[cv.GaussianBlur(ok, (0, 0), sigma) < 1e-3] = float(np.median(level[open_ground])) if open_ground.any() else 128.0
+    level = np.where(open_ground | read, level, fill)
+    near = np.abs(level - fill)[open_ground]
+    k = max(4.0, 2 * 1.4826 * float(np.median(near))) if near.size else 8.0
+    kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE, (max(5, min(x1 - x0, y1 - y0)) | 1,) * 2)
+    odd = np.zeros(part.shape, bool)
+    cuts = []
+    # Dark blobs are read with everything brighter than the pavement held at the pavement (a kept pole
+    # or a stripe does not make the pavement beside it a dark blob), bright blobs the other way round.
+    for op, held, where in ((cv.MORPH_BLACKHAT, np.minimum(level, fill + k), read),
+                            (cv.MORPH_TOPHAT, np.maximum(level, fill - k), part)):
+        hat = cv.morphologyEx(np.uint8(np.clip(held, 0, 255)), op, kernel).astype(np.float32)
+        values = hat[open_ground] if open_ground.any() else hat[part]
+        centre = float(np.median(values)) if values.size else 0.0
+        spread = 1.4826 * float(np.median(np.abs(values - centre))) if values.size else 0.0
+        cut = max(7.0, centre + 3.5 * spread)
+        cuts.append(cut)
+        odd |= where & (hat > cut)
+    cut = max(cuts)
+    smallest = max(6, round((.08 * min(x1 - x0, y1 - y0)) ** 2))
+    count, labels, stats, _ = cv.connectedComponentsWithStats(odd.astype(np.uint8), 8)
+    big = np.zeros(count, bool)
+    big[1:] = stats[1:, cv.CC_STAT_AREA] >= smallest
+    touching = np.zeros(count, bool)
+    touching[np.unique(labels[c.dilate(part, 2) & odd])] = True
+    big &= touching                     # a blob in the ring counts only when it reaches the footprint
+    remnant = np.zeros(core.shape, bool)
+    remnant[window] = big[labels]
+    if remnant.sum() < 4 * smallest:        # less than a few wheels' worth is grain, not a leftover
+        remnant[:] = False
+    beside = remnant & ~core
+    core = core | (c.dilate(beside, 3) & surface)
+    contours, _ = cv.findContours((body == ident).astype(np.uint8), cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
+    pieces = [q.reshape(-1, 2) for q in contours if len(q) >= 3]
+    kept = structure_kept(base, cleared, np.ones(core.shape, bool), pieces) if pieces else None
+    return dict(core_px=int(core.sum()), lot_px=int(part.sum()), left_px=int(remnant.sum()), beside_px=int(beside.sum()),
+                left_share=round(float(remnant.sum() / max(part.sum(), 1)), 4),
+                gap_share=round(float((core & gaps).sum() / core.sum()), 4), structure_kept=None if kept is None else round(kept, 3),
+                cut=round(cut, 2)), core, remnant
+
+
+def leftovers(run: Run, dest: Path) -> dict:
+    """judge=0 route: whole-object repair plan for what the lot clear left of removed objects.
+
+    The plan comes from the masks stage's own removed items (``03-masks/items.json``, not a scene
+    judge): an item is a leftover when the cleared lot still shows part of it (``leftover_measures``:
+    ``LEFT_SHARE`` of its footprint, or ``LEFT_GAP`` of it uncovered, or the clear's own
+    ``STILL_THERE`` structure test). Leftovers whose 21 px envelopes touch are one group; groups are
+    ranked by how much is left, so the generation budget goes to the worst first. The repair works on
+    the cleared image (what the generation sees and what it is pasted into), so the pavement it
+    continues is the cleared lot's own.
+    """
+    from ..front.clear import STILL_THERE
+
+    folder, source = run.dir('masks'), run.dir('clear')
+    current = source / 'cleared.png'
+    base, cleared = image(run.base), image(current)
+    shape = base.shape[:2]
+    body = image(folder / 'body_owner.png', cv.IMREAD_UNCHANGED)
+    shadow = image(folder / 'shadow_owner.png', cv.IMREAD_UNCHANGED)
+    gaps = mask(source / 'gaps.png')
+    edit = mask(source / 'edit.png')
+    kept = mask(folder / 'kept_objects.png')
+    # Blobs are read on the lot's own pavement only: a walk or a pad the envelope reaches is another surface.
+    lot = c.inward(mask(folder / 'lot.png'), 3) == 255
+    items = [i for i in load(folder / 'items.json') if i['decision'] == 'remove' and i.get('route') != 'road']
+    removed = np.isin(body, [i['id'] for i in items]) | np.isin(shadow, [i['id'] for i in items])
+    # Paint, kept things and the fixtures the clear itself put back (poles, posts) are not pavement.
+    restored = mask(source / 'keep.png') if (source / 'keep.png').exists() else np.zeros(shape, bool)
+    skip = c.dilate(mask(folder / 'paint.png') | kept | restored, 2)
+    clean = edit & ~gaps & ~c.dilate(removed, 4) & ~skip
+    placements, measured = {}, []
+    for item in items:
+        found = leftover_measures(base, cleared, body, shadow, gaps, clean, item['id'], run.s, surface=lot, skip=skip)
+        if found is None:
+            continue
+        row, core, remnant = found
+        left = (row['left_share'] >= LEFT_SHARE or row['gap_share'] >= LEFT_GAP
+                or (row['structure_kept'] or 0) >= STILL_THERE)
+        measured.append(dict(id=item['id'], cls=item['cls'], box=item['box'], leftover=bool(left), **row))
+        if left:
+            severity = row['left_px'] + (core & gaps).sum()
+            placements[item['id']] = (dict(item, leftover=True, judge_id=None), c.dilate(core, MARGIN), core,
+                                      remnant | (core & gaps), severity)
+    groups = []
+    pending = set(placements)
+    while pending:
+        first = max(pending, key=lambda k: placements[k][4])
+        group, region = [first], placements[first][1].copy()
+        while True:
+            touching = [k for k in pending if k not in group and (placements[k][1] & region).any()]
+            if not touching:
+                break
+            group += touching
+            for k in touching:
+                region |= placements[k][1]
+        pending.difference_update(group)
+        groups.append((group, region))
+    groups.sort(key=lambda g: -sum(placements[k][4] for k in g[0]))
+    dest.mkdir(parents=True, exist_ok=True)
+    result, reserved = [], np.zeros(shape, bool)
+    for index, (group, region) in enumerate(groups, 1):
+        key = f'G{index:02d}'
+        box = shape_box(region)
+        core, left = np.zeros(shape, bool), np.zeros(shape, bool)
+        for ident in group:
+            core |= placements[ident][2]
+            left |= placements[ident][3]
+        envelope = region & ~kept
+        local = at(box)
+        for label, pixels in [('region', envelope), ('core', core), ('body', left), ('keep', ~c.dilate(core, 4)),
+                              ('fixture', np.zeros(shape, bool))]:
+            write_mask(dest / key / f'{label}.png', pixels[local])
+        reserved |= region
+        result.append(dict(id=key, box=box, items=[placements[k][0] for k in group], protected_box_core_overlap=0,
+                           left_px=int(sum(placements[k][4] for k in group))))
+    spec = dict(route='leftovers', photo_sha256=sha(current), evidence_sha256=None, groups=result, reserved_sha256=None,
+                measured=measured, thresholds=dict(left_share=LEFT_SHARE, gap_share=LEFT_GAP, structure_kept=STILL_THERE))
+    write_mask(dest / 'reserved.png', reserved)
+    spec['reserved_sha256'] = sha(dest / 'reserved.png')
+    dump(dest / 'plan.json', spec)
+    return spec
+
+
 def instruction(group, frame, retry=False):
     x, y, _, _ = frame
     pieces = []
@@ -147,6 +321,8 @@ def instruction(group, frame, retry=False):
         l, t, r, b = i['box']
         # Generic class plus crop-local position: no tenant or site names.
         kind = {'vehicle': 'vehicle', 'person': 'person', 'surface': 'transient road trace'}.get(i['kind'], 'temporary object')
+        if i.get('leftover'):
+            kind = f'what is left of a removed {kind} (wheels, a dark smear, a partial body or its shadow)'
         pieces.append(f"{kind} [{l-x},{t-y},{r-x},{b-y}]")
     return c.spot_prompt('remove ONLY ' + '; '.join(pieces) + ' and their own shadows') + (
         '\nThe coordinates are relative to this crop. Continue the existing wall, joints, curb, sidewalk and grass edge '
@@ -320,9 +496,22 @@ def execute(photo, plan_path, out, current_path, left, progress, *, workers=2, a
 
 
 def stage(run: Run):
-    if str(run.options.get('judge', '1')) == '0':
-        return dict(skipped='judge=0')
     out = run.dir('spotfix')
+    if str(run.options.get('judge', '1')) == '0':
+        if run.flag('skip_spotfix'):
+            return dict(skipped='skip_spotfix=1')
+        # The judge=0 route clears the whole lot first; spotfix then repairs what it left of removed
+        # objects, from the masks stage's own items, on the cleared image.
+        with (out / '.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            current = run.dir('clear') / 'cleared.png'
+            plan = leftovers(run, out)
+            info = execute(current, out / 'plan.json', out, current, lambda: run.left('generation'), run.log,
+                           workers=int(run.options.get('spot_workers', 2)),
+                           attempts=1 if run.flag('spot_first_only') else 2, review=run.reuse.get('spot_review'))
+        return dict(route='leftovers', measured=len(plan['measured']), leftovers=sum(r['leftover'] for r in plan['measured']),
+                    groups=len(info['groups']), passed=sum(bool(r['selected']) for r in info['groups']),
+                    changed_pixels=info['changed_pixels'])
     with (out / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         plan = load(out / 'plan.json')

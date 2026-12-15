@@ -18,9 +18,48 @@ import traceback
 from .common import LIMITS, STAGES, Run, StageError, capped, count_calls, load, ml_python, session_dir
 
 
+OUTLINE_FILES = ('sector-judge/lot.png', 'lot.png', 'corrected-map.png', 'raw-color-map.png', 'summary.json')
+
+
+def outline_replay(run: Run, source: Path) -> dict:
+    """Replay an earlier run's finished outline (lot mask and colour map) instead of tracing again.
+
+    Only valid on the same daylight frame: the earlier run's ``state.json`` must record the same
+    photo, and its daylight image must have the same bytes as this run's. Its receipts are not
+    copied, so the earlier sessions are not spent again here; the replay is recorded with its source.
+    """
+    import hashlib
+    import shutil
+
+    folder = run.dir('outline')
+    earlier = source.parent
+    digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+    theirs = earlier / '01-daylight' / 'daylight.png'
+    if not theirs.exists() or digest(theirs) != digest(run.base):
+        if not run.flag('outline_any_frame'):
+            raise StageError(f'--outline-from: {theirs} is not this run\'s daylight frame; continue with '
+                             '--option outline_any_frame=1 only when the frames differ in the sky alone')
+    copied = []
+    for name in OUTLINE_FILES:
+        if (source / name).exists():
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source / name, folder / name)
+            copied.append(name)
+    lot = next((name for name in OUTLINE_FILES[:2] if name in copied), None)
+    if lot is None or not {'corrected-map.png', 'raw-color-map.png'} & set(copied):
+        raise StageError(f'--outline-from: {source} has no lot.png / colour map')
+    (folder / 'replayed-from.json').write_text(json.dumps(dict(source=str(source), files=copied,
+                                                               same_frame=digest(theirs) == digest(run.base)), indent=2))
+    summary = load(folder / 'summary.json') if (folder / 'summary.json').exists() else {}
+    return dict(exit=0, lot=f'02-outline/{lot}', judge=lot.startswith('sector-judge'), replayed_from=str(source),
+                preset=summary.get('trace_preset'), coverage=summary.get('trace_sample_coverage'))
+
+
 def outline(run: Run) -> dict:
     """The existing outline tool and sector judge, as one bounded subprocess."""
     folder = run.dir('outline')
+    if run.reuse.get('outline_from'):
+        return outline_replay(run, run.reuse['outline_from'])
     option = lambda name, default: int(run.options.get(name, default))
     caps = dict(trace=option('outline_trace_cap', 10), meaning=option('outline_meaning_cap', 2),
                 checker=option('outline_checker_cap', 3), judge_vision=option('outline_judge_cap', 9),
@@ -97,6 +136,7 @@ def main() -> int:
     p.add_argument('--vision-limit', type=int, default=LIMITS['vision'])
     p.add_argument('--daylight-raw', type=Path, help='Replay an existing daylight generation instead of calling the image tool')
     p.add_argument('--colormap', type=Path, help='Replay an existing colour map')
+    p.add_argument('--outline-from', type=Path, help="Replay an earlier run's finished 02-outline folder (same daylight frame)")
     p.add_argument('--plate', type=Path, help='Replay only: an existing cleared plate in the photo frame, cut into tiles')
     p.add_argument('--scene-plan', type=Path, help='Reuse pass B judge.json bound to this raw photo and daylight frame')
     p.add_argument('--spot-evidence', type=Path, help='Photo-bound spot evidence and optional deliberate promotions')
@@ -106,7 +146,7 @@ def main() -> int:
     a = p.parse_args()
     reuse = {k: v.resolve() for k, v in (('daylight_raw', a.daylight_raw), ('colormap', a.colormap), ('plate', a.plate),
                                           ('scene_plan', a.scene_plan), ('spot_evidence', a.spot_evidence),
-                                          ('spot_review', a.spot_review)) if v}
+                                          ('spot_review', a.spot_review), ('outline_from', a.outline_from)) if v}
     if any('=' not in item for item in a.option):
         p.error('--option takes NAME=VALUE')
     options = dict(item.split('=', 1) for item in a.option)

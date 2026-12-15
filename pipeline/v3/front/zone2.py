@@ -105,6 +105,11 @@ def prepare(a) -> None:
     ground = np.isin(classes, (concrete, street))
     grass_edge = (classes == grass) & c.dilate(ground | lot, 18)
     zones = np.where(lot, 1, np.where(ground | grass_edge, 2, 3)).astype(np.uint8)
+    # Vehicles on the public road: the front left each one whole (body, rim and shadow, 03-masks/road.png)
+    # for this zone to remove. That area is editable here wherever it lies in the picture, lot included.
+    road_rows = road_targets(run, (x, y, r, b), zones.shape)
+    for row in road_rows:
+        zones[raster(row['polygons'], zones.shape)] = 2
     # Ground color/surface arrays are saved losslessly for applying exact clips.
     out = a.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -121,6 +126,7 @@ def prepare(a) -> None:
         row['zone_pixels'] = [int((body & (zones == i)).sum()) for i in range(1, 4)]
         row['baseline_change_share'] = float(changed[body].mean())
     dump(out/'detector.json', detected)
+    dump(out/'road-targets.json', road_rows)
     # Surface branch: the RE-071/plan close-minus-source test picks trace pixels,
     # while small compact light/chroma residuals pick debris against local material.
     # Discard long narrow straight structures instead of flattening joints/curbs.
@@ -133,6 +139,93 @@ def prepare(a) -> None:
          outline=str(lot_file), outline_sha256=sha(lot_file), settled_lot=str(settled_file),
          settled_lot_sha256=sha(settled_file), color_map=str(color_file), color_map_sha256=sha(color_file),
          detections_sha256=sha(de_file), zone_population=[int((zones == i).sum()) for i in (1, 2, 3)]))
+
+
+def road_targets(run: Path, box: tuple, shape: tuple) -> list:
+    """One zone-2 target per connected area of road vehicles the masks stage marked for removal.
+
+    Each target is the vehicle's body with its rim and shadow (``03-masks/road.png``) inside the
+    crop; vehicles whose areas touch are one target, so their edits never overlap.
+    """
+    path = run / '03-masks/road.png'
+    if not path.is_file():
+        return []
+    items = {i['id']: i for i in load(run / '03-masks/items.json') if i.get('route') == 'road'}
+    if not items:
+        return []
+    x, y, r, b = box
+    area = mask(path)[y:b, x:r]
+    count, labels, stats, _ = cv.connectedComponentsWithStats(area.astype(np.uint8), 8)
+    rows = []
+    for index in range(1, count):
+        part = labels == index
+        members = [i for i in items.values()
+                   if part[max(0, i['box'][1] - y):max(0, i['box'][3] - y), max(0, i['box'][0] - x):max(0, i['box'][2] - x)].any()]
+        if not members:
+            continue
+        l, t, w, h = (int(v) for v in stats[index, :4])
+        polygons = [q.reshape(-1, 2).tolist() for q in cv.findContours(part.astype(np.uint8), cv.RETR_EXTERNAL,
+                                                                        cv.CHAIN_APPROX_NONE)[0] if len(q) >= 3]
+        rows.append(dict(id=f'R{len(rows) + 1:02d}', finder='masks', kind='vehicle', route='road',
+                         items=[m['id'] for m in members], classes=sorted({m['cls'] for m in members}),
+                         box=[l, t, l + w, t + h], polygons=polygons, pad=0))
+    return rows
+
+
+ROAD = ('At 100% and 200%, assess removal of a vehicle from the public road. Original left, trial right. '
+        'Accept only complete removal (no body, wheels, ghost or dark shadow left) with natural road texture, '
+        'and the road edge, curb, lane paint and any other vehicles or fixtures kept as photographed. Reject any '
+        'clearly worse crop. JSON only {"accept":true/false,"reason":"visible evidence"}.')
+
+
+def roads(a) -> None:
+    """Remove every road vehicle target: spot trials, the numeric screen, then the vision review.
+
+    Attempt 1 uses the translucent target highlight and attempt 2 the opaque silhouette; a trial
+    is accepted only when the numeric screen passes and the vision review accepts it. Decisions
+    are written for ``render``; a vehicle with no accepted trial is held and says why.
+    """
+    meta, full, zones = frame_data(a.out)
+    targets = a.out / 'road-targets.json'
+    rows = load(targets) if targets.is_file() else []
+    decisions = load(a.decisions) if a.decisions.is_file() else {}
+    if not (a.out / 'add-only.json').is_file():
+        dump(a.out / 'add-only.json', dict(result={'add': []}, receipt={'note': 'road route only; no add-only judge run'}))
+    old = full[c.sl(meta['box'])]
+    gpt = Codex(a.out / 'road-reviews', generation_limit=0, vision_limit=2 * max(1, len(rows)), vision_timeout=200)
+    for row in rows:
+        key = row['id']
+        if key in decisions:
+            continue
+        attempts = []
+        for number in (1, 2):
+            spot_trial(argparse.Namespace(out=a.out, targets=targets, target=key, attempt=number, refine_with=None,
+                                          source=None, road_donor=False))
+            dest = a.out / 'spots' / key / f'attempt{number}'
+            check = load(a.out / 'spots' / key / f'attempt{number}-check.json')
+            if check.get('rejected') or not (dest / 'candidate.png').is_file():
+                attempts.append(dict(attempt=number, rejected=check.get('rejected') or ['no candidate']))
+                continue
+            trial = image(dest / 'candidate.png')
+            l, t, r, b = bounds(raster(row['polygons'], zones.shape), 36)
+            folder = a.out / 'road-reviews' / f'{key}-{number}'
+            folder.mkdir(parents=True, exist_ok=True)
+            shots = [folder / '100.jpg', folder / '200.jpg']
+            for zoom, shot in zip((1, 2), shots):
+                pair(old[t:b, l:r], trial[t:b, l:r], shot, 'Trial after edit', zoom=zoom)
+            vote, receipt = gpt.vision(folder, shots, ROAD)
+            attempts.append(dict(attempt=number, screen=check.get('screen'), verdict=vote, receipt=receipt))
+            if vote.get('accept') is True and not receipt.get('error'):
+                decisions[key] = dict(status='removed; road spot', reason=vote.get('reason'),
+                                      file=str((dest / 'candidate.png').relative_to(a.out)),
+                                      mask=str((dest / 'edit.png').relative_to(a.out)), attempts=attempts)
+                break
+        if key not in decisions:
+            last = attempts[-1] if attempts else {}
+            decisions[key] = dict(status='held after trials', attempts=attempts,
+                                  reason=str(last.get('verdict') or last.get('rejected') or 'no trial'))
+        dump(a.decisions, decisions)
+    dump(a.decisions, decisions)
 
 
 def raster(parts: list, shape: tuple) -> np.ndarray:
@@ -682,11 +775,14 @@ def main() -> None:
     p0.add_argument('--decisions', type=Path, required=True)
     p0 = sub.add_parser('review')
     p0.add_argument('--out', type=Path, required=True)
+    p0 = sub.add_parser('roads', help='Remove the road vehicles the masks stage handed to zone 2')
+    p0.add_argument('--out', type=Path, required=True)
+    p0.add_argument('--decisions', type=Path, required=True)
     a = p.parse_args()
     if inside_repo(a.out) or 'baseline' in (part.lower() for part in a.out.resolve().parts):
         p.error('outputs cannot be written inside a baseline tree')
     {'prepare': prepare, 'judge': judge, 'footprints': footprints, 'spot': spot_trial,
-     'local': local_trials, 'render': render, 'review': review}[a.command](a)
+     'local': local_trials, 'render': render, 'review': review, 'roads': roads}[a.command](a)
 
 
 if __name__ == '__main__':

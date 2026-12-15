@@ -193,8 +193,299 @@ def pavement_residual(base: np.ndarray, valid: np.ndarray, s: float) -> tuple[np
     return d_l, chroma, max(7.0, 3.5 * spread(d_l[valid])), max(5.0, 3.5 * spread(chroma[valid])), sigma
 
 
+RAISED_RIM = .20      # share of the pavement around a mark plainly darker than that pavement: the mark stands up
+RAISED_SIDE = .35     # the same share along one long side alone (a wheel stop's shadow falls on one side)
+STROKE = 2.0          # a painted stroke is at most this many times as wide as a stall line (arrow heads, symbols, stop bars)
+
+
+def raised(d_l: np.ndarray, t_l: float, part: np.ndarray, rim: int, allowed: np.ndarray) -> tuple[bool, dict]:
+    """Whether a mark stands up from the pavement (a wheel stop, a curb, a bollard base) or lies on it (paint).
+
+    A thing that stands up casts its own shadow or shows a dark face beside it; paint lying on the
+    pavement does not. Read from the pavement right around the mark (``rim`` pixels wide, only where
+    ``allowed``): the share of it plainly darker than its own pavement (the photo's own cut ``t_l``),
+    over the whole rim and along each long side. With too little pavement around it to tell, the mark
+    is called flat (it lies on the surface), and the result says so.
+    """
+    ring = dilate(part, rim) & ~dilate(part, 1) & allowed
+    ys, xs = np.nonzero(ring)
+    if ys.size < 8:
+        return False, dict(rim_px=int(ys.size), undecided=True)
+    dark = d_l[ys, xs] < -t_l
+    py, px_ = np.nonzero(part)
+    centre = np.array([px_.mean(), py.mean()])
+    if py.size >= 3:
+        cov = np.cov(np.vstack([px_, py]).astype(np.float64))
+        values, vectors = np.linalg.eigh(cov)
+        vx, vy = vectors[:, int(np.argmax(values))]
+    else:
+        vx, vy = 1.0, 0.0
+    side = (xs - centre[0]) * vy - (ys - centre[1]) * vx > 0
+    shares = [float(dark[side].mean()) if side.any() else 0.0, float(dark[~side].mean()) if (~side).any() else 0.0]
+    overall = float(dark.mean())
+    up = overall >= RAISED_RIM or max(shares) >= RAISED_SIDE
+    return up, dict(rim_px=int(ys.size), rim_dark=round(overall, 3), side_dark=[round(v, 3) for v in shares])
+
+
+def upright(piece: np.ndarray, deepest: float, line: float) -> bool:
+    """A compact solid piece that stands up: the photo is taken at a slant, so what lies on the ground
+    is squashed top to bottom, while a bollard top, a sign plate or a post seen from the side is at
+    least as tall as it is wide. Compact means no longer than twice its own solid width; strokes,
+    hatching and symbols drawn in lines are longer than that, and a piece smaller than two stall-line
+    squares is grain, not a thing."""
+    ys, xs = np.nonzero(piece)
+    if ys.size < 2 * (2 * line + 1) ** 2:
+        return False
+    length = max(cv.minAreaRect(np.column_stack([xs, ys]).astype(np.float32))[1])
+    return length <= 2 * (2 * deepest + 1) and np.ptp(ys) + 1 >= .9 * (np.ptp(xs) + 1)
+
+
+def post(piece: np.ndarray, deepest: float, line: float) -> bool:
+    """A straight piece standing within ten degrees of the picture's vertical, at least two and a half
+    times as long as it is wide and no wider than a stroke: a post, or a sign on its post, seen from the
+    side. (A painted line only looks like this where it runs straight away from the camera; the masks'
+    own post rule makes the same call for thin marks at the lot's edge.)"""
+    ys, xs = np.nonzero(piece)
+    if ys.size < 2 * (2 * line + 1) ** 2:
+        return False
+    points = np.column_stack([xs, ys]).astype(np.float32)
+    short, length = sorted(cv.minAreaRect(points)[1])
+    if length < 2.5 * max(short, 1) or deepest > STROKE * (2 * line + 1) / 2:
+        return False
+    vx, vy = cv.fitLine(points, cv.DIST_L2, 0, .01, .01).ravel()[:2]
+    return np.degrees(np.arctan2(abs(vx), abs(vy))) <= 10
+
+
+def standing_cores(part: np.ndarray, depth: np.ndarray, line: float) -> np.ndarray:
+    """The solid cores of a mark (what is left once everything as thin as a line is opened away) that
+    stand up (``upright``), with a two-pixel margin: a bollard on a painted line is one mark with it."""
+    radius = int(np.ceil(2 * line + 1))
+    padded = np.pad(part, radius + 1).astype(np.uint8)
+    cores = (cv.morphologyEx(padded, cv.MORPH_OPEN, ellipse(radius)) > 0)[radius + 1:-radius - 1, radius + 1:-radius - 1]
+    found = np.zeros(part.shape, bool)
+    count, labels = cv.connectedComponents(cores.astype(np.uint8), connectivity=8)
+    for index in range(1, count):
+        core = labels == index
+        if upright(core, float(depth[core].max()), line):
+            found |= core
+    return dilate(found, 2) & part if found.any() else found
+
+
+def foreign_uprights(piece: np.ndarray, chroma: np.ndarray, t_c: float, line: float) -> np.ndarray:
+    """Upright things touching coloured paint in the picture: a painted marking is one colour, so a
+    white or grey blob on a blue or yellow marking that is compact and stands upright (``upright``) is
+    something standing over the paint, such as a sign plate on its post, not part of it. Paint that is
+    itself white or grey has nothing to split. Returned with a two-pixel margin."""
+    values = chroma[piece]
+    if not values.size or float(np.median(values)) <= 2 * t_c:
+        return np.zeros(piece.shape, bool)
+    other = piece & (chroma < .5 * float(np.median(values)))
+    found = np.zeros(piece.shape, bool)
+    count, labels = cv.connectedComponents(other.astype(np.uint8), connectivity=8)
+    if count <= 1:
+        return found
+    depth = cv.distanceTransform(other.astype(np.uint8), cv.DIST_L2, 3)
+    for index in range(1, count):
+        blob = labels == index
+        if upright(blob, float(depth[blob].max()), line):
+            found |= blob
+    return dilate(found, 2) & piece if found.any() else found
+
+
+def flat_strokes(marks: np.ndarray, depth: np.ndarray, expected: np.ndarray, d_l: np.ndarray, t_l: float,
+                 allowed: np.ndarray, rim: int, largest: float, skip: np.ndarray | None = None,
+                 vivid: np.ndarray | None = None, fallback: np.ndarray | None = None,
+                 chroma: np.ndarray | None = None, t_c: float = 0.0,
+                 cores_out: np.ndarray | None = None) -> tuple[np.ndarray, list]:
+    """Wide painted marks: hatching, symbols, arrows, stop bars that fail the thin-line test.
+
+    A mark component is paint when its strokes are no wider than ``STROKE`` times a stall line at that
+    height in the picture, its broad part (what is left of it once everything as thin as a line is
+    opened away) is no larger than ``largest`` (a parked vehicle's body: a broad bright area is a pad,
+    a walk or a light pool; a row of stall lines joined by its spine is thin everywhere and is not
+    broad however long it is), it is vivid like paint (``vivid``: coloured, or far
+    brighter than the pavement; a concrete pad or patch is only a little lighter) and it lies flat
+    (``raised`` is false). A solid core of it that stands up (``standing_cores``: a bollard on a line),
+    and with ``chroma`` a white blob standing on coloured paint (``foreign_uprights``: a sign plate), is
+    left out of the paint and added to ``cores_out`` when given. ``skip`` marks components already called paint. When ``allowed`` leaves
+    no pavement around a mark to read, ``fallback`` (a wider choice of pavement) is read instead.
+    Returns the accepted pixels and one row per wide component.
+    """
+    count, labels, stats, _ = cv.connectedComponentsWithStats(marks.astype(np.uint8), 8)
+    found = np.zeros(marks.shape, bool)
+    rows = []
+    if count <= 1:
+        return found, rows
+    widest = np.zeros(count, np.float32)
+    np.maximum.at(widest, labels.ravel(), depth.ravel())
+    for index in range(1, count):
+        x, y, w, h, area = (int(v) for v in stats[index])
+        part = labels[y:y + h, x:x + w] == index
+        if skip is not None and skip[y:y + h, x:x + w][part].all():
+            continue
+        line = float(np.median(expected[y:y + h]))
+        if widest[index] <= 2 * line + 1:          # a thin line: the thin test already decides it
+            continue
+        row = dict(box=[x, y, x + w, y + h], pixels=area, stroke_half_width=round(float(widest[index]), 2),
+                   line_half_width=round(line, 2))
+        disk = 2 * int(np.ceil(2 * line + 1)) + 1
+        piece = np.pad(part, disk).astype(np.uint8)
+        broad = int((cv.morphologyEx(piece, cv.MORPH_OPEN, ellipse(disk // 2)) > 0).sum()) if area > largest else 0
+        row['broad_px'] = broad
+        if widest[index] > STROKE * (2 * line + 1) or broad > largest:
+            row.update(paint=False, reason='too broad for a painted stroke')
+            rows.append(row)
+            continue
+        if vivid is not None and vivid[y:y + h, x:x + w][part].mean() < .5:
+            row.update(paint=False, reason='not vivid like paint (a pad or a patch)')
+            rows.append(row)
+            continue
+        pad = rim + 2
+        l, t, r, b = max(0, x - pad), max(0, y - pad), min(marks.shape[1], x + w + pad), min(marks.shape[0], y + h + pad)
+        window = np.s_[t:b, l:r]
+        up, measures = raised(d_l[window], t_l, labels[window] == index, rim, allowed[window] & ~marks[window])
+        if measures.get('undecided') and fallback is not None:
+            up, measures = raised(d_l[window], t_l, labels[window] == index, rim, fallback[window] & ~marks[window])
+            measures['read_in_shadow_reach'] = True
+        row.update(measures, paint=not up, reason='raised: casts its own shadow' if up else
+                   ('flat: too little pavement around to tell, wiped by default' if measures.get('undecided') else 'flat'))
+        if not up:
+            piece = labels[window] == index
+            cores = standing_cores(piece, depth[window], line)
+            if chroma is not None:
+                cores |= foreign_uprights(piece, chroma[window], t_c, line)
+            if cores.any():
+                row['standing_core_px'] = int(cores.sum())
+                if cores_out is not None:
+                    cores_out[window] |= cores
+            found[window] |= piece & ~cores
+        rows.append(row)
+    return found, rows
+
+
+def painted_holes(base: np.ndarray, outline: np.ndarray, lot: np.ndarray, classes: np.ndarray, blocked: np.ndarray,
+                  s: float, half_line: float, largest: float, close_px: int,
+                  shadowed: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Painted markings the lot outline left out, and the pavement between them.
+
+    The colour map can name a painted stripe 'concrete' or a hatched aisle 'street', so the outline
+    cuts them out of the lot and the lot's fill never reaches them; the photo's own paint then comes
+    back along every edge. A gap of the outline no wider than a line (closed at the line's width), or a
+    hole wholly enclosed by the lot (up to ``close_px`` or a quarter of the frame across), belongs to the lot surface when what it
+    holds is paint lying on the lot's own pavement: it has marks brighter or more coloured than the
+    pavement, those marks are thin lines or flat painted strokes, and nearly everything else in it
+    looks like the lot's pavement. A hole of other ground (a concrete island, a walk, a pad, a pole
+    base) or one with something standing in it stays out. Buildings and grass are never taken.
+    Returns the surface to add, the paint in it, and the measures per hole.
+    """
+    stats = dict(holes=0, accepted=0, surface_px=0, paint_px=0, rejected={})
+    valid = lot & ~blocked
+    if valid.sum() < 500:
+        return np.zeros(lot.shape, bool), np.zeros(lot.shape, bool), dict(stats, note='no open pavement')
+    d_l, chroma, t_l, t_c, _ = pavement_residual(base, valid, s)
+    mark = (d_l > t_l) | ((chroma > 2 * t_c) & (d_l > -t_l))
+    pavement = (np.abs(d_l) <= t_l) & (chroma <= 2 * t_c)
+    r = max(2, int(np.ceil(2 * half_line + 1)) + 1)
+    pad = r + 2
+    closed = cv.morphologyEx(np.pad(outline, pad).astype(np.uint8), cv.MORPH_CLOSE, ellipse(r))[pad:-pad, pad:-pad] > 0
+    # Holes wholly enclosed by the lot: everything outside the outline not reachable from the frame's edge.
+    outside = (~outline).astype(np.uint8)
+    count, labels, st, _ = cv.connectedComponentsWithStats(outside, 4)
+    h, w = outline.shape
+    edge = np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
+    enclosed = np.ones(count, bool)
+    enclosed[edge] = False
+    enclosed[0] = False
+    # A hatched aisle can be a quarter of the frame across; what it holds is tested below either way.
+    enclosed &= np.maximum(st[:, cv.CC_STAT_WIDTH], st[:, cv.CC_STAT_HEIGHT]) <= max(close_px, 2 * r, w // 4)
+    others = np.isin(classes, [CLASSES.index('building'), CLASSES.index('grass')])
+    candidate = (closed | enclosed[labels]) & ~outline & ~others & ~blocked
+    count, labels, st, _ = cv.connectedComponentsWithStats(candidate.astype(np.uint8), 8)
+    surface = np.zeros(lot.shape, bool)
+    paint = np.zeros(lot.shape, bool)
+    rim = max(2, int(round(2 * half_line + 1)))
+    expected = np.full(lot.shape[0], max(half_line, .5), np.float32)
+    reasons, listed = {}, []
+    for index in range(1, count):
+        x, y, bw, bh, area = (int(v) for v in st[index])
+        if area < 4:
+            continue
+        stats['holes'] += 1
+        p = rim + 3
+        l, t, rr, b = max(0, x - p), max(0, y - p), min(w, x + bw + p), min(h, y + bh + p)
+        window = np.s_[t:b, l:rr]
+        part = labels[window] == index
+        marks = part & mark[window]
+        ground = part & pavement[window] & ~marks
+        rest = part & ~marks & ~ground
+        standing = np.zeros_like(marks)
+        why = None
+        if marks.sum() < max(4, .05 * area):
+            why = 'no paint in it'
+        elif rest.sum() > .25 * area:
+            why = 'other ground in it'
+        else:
+            depth = cv.distanceTransform(marks.astype(np.uint8), cv.DIST_L2, 3)
+            thin = depth.max() <= 2 * half_line + 1
+            if not thin:
+                allowed = (lot[window] | part) & ~blocked[window] & (~shadowed[window] if shadowed is not None else True)
+                vivid = (chroma[window] > 2 * t_c) | (d_l[window] > 1.6 * t_l)
+                cores = np.zeros_like(marks)
+                wide, rows = flat_strokes(marks, depth, expected[t:b], d_l[window], t_l, allowed, rim, largest, vivid=vivid,
+                                          chroma=chroma[window], t_c=t_c, cores_out=cores)
+                # Thin pieces are lines and pass as they are; only the wider ones must be flat strokes.
+                n, pieces = cv.connectedComponents(marks.astype(np.uint8), connectivity=8)
+                deepest = np.zeros(n, np.float32)
+                np.maximum.at(deepest, pieces.ravel(), depth.ravel())
+                lines = marks & (deepest <= 2 * half_line + 1)[pieces]
+                standing = marks & ~wide & ~lines & ~cores     # stands up or is too broad: never paint
+                if standing.sum() > .25 * marks.sum():
+                    why = 'raised or broad marks in it'
+                standing |= cores               # upright things on the paint stay; the paint around them goes
+        stood = np.zeros_like(marks)
+        if not why:
+            # A bollard top, a sign plate or a sign on its post in the hole is a piece of its own that
+            # stands upright in the picture: compact and at least as tall as wide (``upright``), or
+            # straight and standing within ten degrees of the picture's vertical like a post. It stays,
+            # and the paint around it is still paint.
+            n, pieces = cv.connectedComponents(marks.astype(np.uint8), connectivity=8)
+            depth = cv.distanceTransform(marks.astype(np.uint8), cv.DIST_L2, 3)
+            for index in range(1, n):
+                piece = pieces == index
+                deepest = float(depth[piece].max())
+                if upright(piece, deepest, half_line) or post(piece, deepest, half_line):
+                    stood |= dilate(piece, 2) & marks
+                else:
+                    stood |= foreign_uprights(piece, chroma[window], t_c, half_line)
+        if not why:
+            # A thing standing in the hole (a dumpster, a cart corral, a planter) casts its own shadow
+            # onto the lot around it; paint lying in it does not.
+            free = lot[window] & ~part & ~blocked[window]
+            if shadowed is not None:
+                free &= ~shadowed[window]
+            up, _ = raised(d_l[window], t_l, part, 2 * rim, free)
+            if up:
+                why = 'something standing in it'
+        if why:
+            reasons[why] = reasons.get(why, 0) + 1
+            if area >= 200:
+                listed.append(dict(box=[x, y, x + bw, y + bh], pixels=area, rejected=why))
+            continue
+        # A raised piece in an accepted hole (a bollard base, a wheel stop) stays out of the lot with a
+        # margin, and only the lines and flat strokes in the hole are paint.
+        standing |= stood
+        surface[window] |= part & ~dilate(standing, rim)
+        paint[window] |= marks & ~standing
+        stats['accepted'] += 1
+        if standing.any():
+            stats.setdefault('raised_left_out', []).append([x, y, x + bw, y + bh])
+    stats.update(surface_px=int(surface.sum()), paint_px=int(paint.sum()), rejected=reasons, close_px=r, rejected_holes=listed)
+    return surface, paint, stats
+
+
 def paint_mask(base: np.ndarray, lot: np.ndarray, blocked: np.ndarray, s: float, *,
-               measure: bool = True, standing: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
+               measure: bool = True, standing: np.ndarray | None = None, wide: bool = False,
+               largest: float = np.inf, shadowed: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
     """Thin marks brighter or more coloured than their own pavement.
 
     The local pavement level is a masked blur; the cut is a multiple of this photo's
@@ -248,6 +539,38 @@ def paint_mask(base: np.ndarray, lot: np.ndarray, blocked: np.ndarray, s: float,
         thick = marks & (depth > limit[:, None])
         thin = marks & ~dilate(thick, int(np.ceil(float(limit.max()))) + 1)
         stats_out.update(line_half_width=fit or round(float(expected[0]), 2))
+        if wide:
+            # Paint is all-or-nothing: a hatched area, a symbol or an arrow is as much paint as a stall
+            # line. A wide mark is paint when its strokes are paint-wide and it lies flat on the pavement;
+            # a wheel stop, a curb or a bollard base stands up and casts its own shadow, and stays.
+            rim = max(2, int(round(2 * float(np.median(expected)) + 1)))
+            # Around a removed vehicle its own shadow darkens the pavement: that is not a mark's shadow.
+            around = valid & ~marks & (~shadowed if shadowed is not None else True)
+            vivid = (chroma > 2 * t_c) | (d_l > 1.6 * t_l)
+            flat, rows = flat_strokes(marks, depth, expected, d_l, t_l, around, rim, largest, vivid=vivid,
+                                      fallback=valid & ~marks, chroma=chroma, t_c=t_c)
+            thin |= flat
+            # A compact cluster of marks that stands up is a coloured thing on the lot (a dumpster's
+            # ribs, a planter, a cart corral's rails), not paint: long stripes are never tested.
+            joined = cv.dilate(thin.astype(np.uint8), ellipse(rim)) > 0
+            count, groups, sizes, _ = cv.connectedComponentsWithStats(joined.astype(np.uint8), 8)
+            stood = []
+            for index in range(1, count):
+                gx, gy, gw, gh, _ = (int(v) for v in sizes[index])
+                if max(gw, gh) > 12 * (2 * float(np.median(expected)) + 1):
+                    continue
+                pad = 2 * rim + 2
+                l, tt, r, b = max(0, gx - pad), max(0, gy - pad), min(lot.shape[1], gx + gw + pad), min(lot.shape[0], gy + gh + pad)
+                part = groups[tt:b, l:r] == index
+                up, _ = raised(d_l[tt:b, l:r], t_l, part, 2 * rim, around[tt:b, l:r] & ~part)
+                if up:
+                    thin[tt:b, l:r] &= ~part
+                    stood.append([gx, gy, gx + gw, gy + gh])
+            stats_out.update(wide_marks=dict(accepted=sum(r['paint'] for r in rows), kept=sum(not r['paint'] for r in rows),
+                                             undecided_wiped=[r['box'] for r in rows if r.get('undecided') and r['paint']],
+                                             raised_kept=[r['box'] for r in rows if not r['paint'] and r['reason'].startswith('raised')],
+                                             pixels=int(flat.sum()), rows=rows),
+                             standing_clusters_kept=stood)
     count, labels, stats, _ = cv.connectedComponentsWithStats(thin.astype(np.uint8), 8)
     keep = np.zeros(count, bool)
     keep[1:] = (stats[1:, cv.CC_STAT_AREA] >= max(8, round(60 * s * s))) & \
@@ -700,7 +1023,12 @@ def masks(run: Run) -> dict:
         roof = not on_lot and not grounded and ground == 'building'   # roof equipment and wall signs read as vehicles
         # People and the listed temporary things go wherever they stand; a picture of a person on a wall does not stand.
         everywhere = kind != 'vehicle' and run.relative and not roof
-        remove = on_lot or behind_lot or everywhere
+        # Vehicles on the public road go too (Berj's rule: on the lot and on the public road). They are not
+        # cleared with the lot: the clear leaves them whole and zone 2's road route removes each one. A
+        # vehicle parked on a neighbouring property stays.
+        on_road = (kind == 'vehicle' and not on_lot and not behind_lot and not roof and ground == 'street'
+                   and not run.flag('keep_road_vehicles'))
+        remove = on_lot or behind_lot or everywhere or on_road
         item = dict(id=row['id'], cls=row['cls'], kind=kind, conf=round(row['conf'], 3), box=row['box'],
                     body_px=int(body.sum()), foot_on_lot=round(foot_on, 3), body_on_lot=round(body_on, 3), ground=ground,
                     at_ground_level=bool(grounded), lot_share_toward_street=None if share is None else round(share, 3),
@@ -709,9 +1037,12 @@ def masks(run: Run) -> dict:
                             f'{kind} on the property pavement' if on_lot else
                             f'{kind} on the property beside the lot (stands on {ground}; the lot lies between it and the street)' if behind_lot else
                             f'person off the lot (stands on {ground}): people are removed everywhere in the frame' if everywhere else
+                            'vehicle on the public road: removed through the zone-2 road route' if on_road else
                             'detection sits on a building, not on pavement; left alone' if roof else
                             f'{kind} off the lot (stands on {ground}); left alone by default'),
                      berj_call=not remove and not roof)
+        if on_road:
+            item['route'] = 'road'
         if judge_on:
             planned = bindings.get(row['id'])
             automatic = not planned and ((kind == 'vehicle' and (on_lot or behind_lot)) or (kind == 'person' and not roof))
@@ -726,13 +1057,52 @@ def masks(run: Run) -> dict:
         items.append(item)
 
     removed = [i for i in items if i['decision'] == 'remove']
+    road_items = [i for i in removed if i.get('route') == 'road']
     bodies = np.isin(owner, [i['id'] for i in removed])
+    road_bodies = np.isin(owner, [i['id'] for i in road_items])
     kept_bodies = (owner > 0) & ~bodies
     envelope = np.zeros(shape, bool)
+    road = np.zeros(shape, bool)        # road vehicles with their shadows: zone 2's targets, left whole by the clear
     shadows = np.zeros(shape, bool)
     shadow_owner = np.zeros(shape, np.uint16)       # which removed thing each shadow pixel belongs to (the first that claims it)
-    blocked_paint = dilate(owner > 0, grow)
-    paint, paint_stats = paint_mask(base, lot, blocked_paint, s, measure=run.relative, standing=footprint & ~outline)
+    legacy_paint = run.flag('legacy_paint') or not run.relative
+    vehicle_areas = [i['body_px'] for i in removed if i['kind'] == 'vehicle' and i.get('route') != 'road']
+    largest = float(np.median(vehicle_areas)) if vehicle_areas else float(px(60, s, 8) ** 2)
+    if legacy_paint:
+        blocked_paint = dilate(owner > 0, grow)
+        hole_stats = dict(note='legacy_paint: outline holes not read')
+    else:
+        # Paint beside or under a removed vehicle is still paint: only the bodies themselves, and what
+        # stays (kept and road vehicles, with a margin), are not measured.
+        blocked_paint = bodies | dilate(kept_bodies | road_bodies, grow)
+        # Where a removed vehicle's own shadow can lie (half its short side around it), darkness beside
+        # a mark says nothing about the mark standing up.
+        shorts = [min(i['box'][2] - i['box'][0], i['box'][3] - i['box'][1]) for i in removed if i['kind'] == 'vehicle']
+        shadowed = dilate(bodies, max(grow, round(.5 * float(np.median(shorts))))) if shorts else None
+        # Paint the outline cut out (the colour map named it another surface) is lot surface and paint.
+        # Lines the outline cut out are not seen by the first measure of their width, so it reads them
+        # thinner than they are: once the holes join the lot the width is measured again, and the holes
+        # are read once more with it when it is plainly wider.
+        def line_width(surface):
+            _, measured = paint_mask(base, surface, blocked_paint, s, measure=True, standing=footprint & ~outline)
+            value = measured.get('line_half_width', 1.0)
+            return max(value.values()) if isinstance(value, dict) else float(value)
+
+        line = line_width(lot)
+        holes, hole_paint, hole_stats = painted_holes(base, outline, lot, classes, blocked_paint, s, line, largest, reach,
+                                                      shadowed=shadowed)
+        again = line_width(lot | holes) if holes.any() else line
+        if again > 1.15 * line:
+            holes, hole_paint, hole_stats = painted_holes(base, outline, lot, classes, blocked_paint, s, again, largest, reach,
+                                                          shadowed=shadowed)
+        hole_stats.update(line_half_width_first=round(line, 2), line_half_width_again=round(again, 2))
+        lot = lot | holes
+    paint, paint_stats = paint_mask(base, lot, blocked_paint, s, measure=run.relative,
+                                    standing=footprint & ~(outline if legacy_paint else lot), wide=not legacy_paint, largest=largest,
+                                    shadowed=None if legacy_paint else shadowed)
+    if not legacy_paint:
+        paint |= hole_paint & lot
+        paint_stats.update(outline_holes=hole_stats, pixels=int(paint.sum()))
     if run.relative:    # a line the outline cut through is one line: the piece past the lot's edge goes with it
         ends, followed = line_ends(base, lot, paint, blocked_paint | dilate(footprint & ~outline, grow), reach, px(14, s, 2))
         ends &= ~paint
@@ -760,7 +1130,7 @@ def masks(run: Run) -> dict:
         # A shadow falls on the ground the object stands on: the lot, or for what stands beside or off
         # it (a person on a walk or the public sidewalk, a drop box) any ground that is not a building.
         on_property = item['foot_on_lot'] >= .5 or item['body_on_lot'] >= .4
-        floor = lot[sub] if on_property and item.get('route') != 'spot' else classes[sub] != CLASSES.index('building')
+        floor = lot[sub] if on_property and item.get('route') not in ('spot', 'road') else classes[sub] != CLASSES.index('building')
         allowed = floor & ((owner[sub] == 0) | (owner[sub] == item['id']))
         shadow, angle = shadow_at(shadow_mask, base[sub], local, allowed & ~paint[sub], min(1 / s, 4.0) if run.relative else 1.0)
         # What a person carries (a cane, a bag) goes with them: their rim is half their width.
@@ -769,10 +1139,21 @@ def masks(run: Run) -> dict:
             shadow = ((shadow > 0) | foot_shadow(base[sub], local > 0, allowed & ~paint[sub], lot[sub], max(y1 - y0, x1 - x0),
                                                   dilate(paint[sub], 1) & allowed, rim if item['kind'] == 'person' else 0,
                                                   min(x1 - x0, y1 - y0) if item['kind'] == 'person' else 0)).astype(np.uint8)
+        if item.get('route') == 'road' and run.relative:
+            # Zone 2 must take a road vehicle's whole shadow: the shadow tool stops short where it lies
+            # under the cab or past the wheels, so dark ground touching its lowest quarter, no further
+            # than a quarter of its length, joins it. The colour map names the ground under a large
+            # vehicle anything at all, so only buildings and grass are left out.
+            street = allowed & ~paint[sub] & (classes[sub] != CLASSES.index('grass'))
+            shadow = ((shadow > 0) | foot_shadow(base[sub], local > 0, street, lot[sub],
+                                                  max(3, round(.25 * max(x1 - x0, y1 - y0))))).astype(np.uint8)
         grown = cv.dilate(local, ellipse(rim)) > 0
         own = grown | (shadow > 0)
-        envelope[sub] |= own & ~kept_bodies[sub]
-        shadows[sub] |= (shadow > 0) & ~grown
+        if item.get('route') == 'road':     # zone 2 removes it whole; the lot clear leaves it alone
+            road[sub] |= own & ~kept_bodies[sub]
+        else:
+            envelope[sub] |= own & ~kept_bodies[sub]
+            shadows[sub] |= (shadow > 0) & ~grown
         claimed = shadow_owner[sub]
         claimed[(shadow > 0) & ~grown & (claimed == 0)] = item['id']
         item.update(shadow_px=int(((shadow > 0) & ~grown).sum()), shadow_direction_deg=angle, grow_px=rim,
@@ -781,7 +1162,8 @@ def masks(run: Run) -> dict:
     envelope &= ~kept_bodies
 
     # A fixture is at least a quarter of a parked vehicle's short side across; smaller finds are litter.
-    short = [min(i['box'][2] - i['box'][0], i['box'][3] - i['box'][1]) for i in removed if i['kind'] == 'vehicle']
+    short = [min(i['box'][2] - i['box'][0], i['box'][3] - i['box'][1]) for i in removed
+             if i['kind'] == 'vehicle' and i.get('route') != 'road']
     if run.relative:
         features, feature_stats = ground_features(base, lot, envelope, paint, s, .25 * float(np.median(short)) if short else 0.0)
     else:
@@ -791,24 +1173,26 @@ def masks(run: Run) -> dict:
 
     for name, value in (('lot', lot), ('outline', outline), ('outline_tool', raw_outline), ('footprint', footprint), ('grass', grass), ('body', bodies), ('shadow', shadows),
                         ('envelope', envelope), ('kept_objects', kept_bodies), ('paint', paint), ('lighter', lighter),
-                        ('concrete', classes == 1), ('building', classes == 2), ('street', classes == 3),
+                        ('road', road), ('concrete', classes == 1), ('building', classes == 2), ('street', classes == 3),
                         ('water', np.zeros(shape, bool))):
         write_mask(folder / f'{name}.png', value)
     cv.imwrite(str(folder / 'shadow_owner.png'), shadow_owner)
-    if judge_on:
-        if owner.max() > 65535:
-            raise StageError('Too many native instance IDs for the spot repair owner map')
-        write(folder / 'body_owner.png', owner.astype(np.uint16))
+    # Both routes repair whole objects after the clear (spotfix), from each object's own pixels.
+    if owner.max() > 65535:
+        raise StageError('Too many native instance IDs for the spot repair owner map')
+    write(folder / 'body_owner.png', owner.astype(np.uint16))
     dump(folder / 'items.json', items)
     dump(folder / 'features.json', features)
     dump(folder / 'masks.json', dict(grow_px=grow, paint=paint_stats, lot_px=int(lot.sum()), envelope_px=int(envelope.sum()),
                                      removed=len(removed), kept=len(items) - len(removed), features=len(features),
+                                     road_vehicles=[i['id'] for i in road_items], road_px=int(road.sum()),
+                                     paint_rule='legacy' if legacy_paint else 'all-or-nothing',
                                      vehicle_islands_dropped=dropped, feature_search=feature_stats, temporary_objects=temporary_stats,
                                      footprint=dict(close_px=reach, added_px=int((footprint & ~outline).sum())),
                                      outline=str(lot_path), colormap=str(colormap)))
     # The overlay shows what is removed: each body with its grown rim, then its shadow.
     overlay(base, lot, envelope & ~shadows, shadows, kept_bodies, paint, items, features, folder / 'overlay.png')
-    return dict(items=len(items), remove=len(removed), keep=len(items) - len(removed), islands_dropped=len(dropped),
+    return dict(items=len(items), remove=len(removed), keep=len(items) - len(removed), islands_dropped=len(dropped), road=len(road_items),
                 berj_calls=[i['id'] for i in items if i['berj_call']], paint_px=int(paint.sum()), features=len(features))
 
 
