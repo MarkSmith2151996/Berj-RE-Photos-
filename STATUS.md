@@ -17,7 +17,7 @@
 
 ## Architecture
 
-- The overlay-only line magnet aligns whole aerial groups to same-kind drone strokes and native thin-strip evidence, then merges the layers with a whole-zone rule and provenance receipts.
+- The overlay-only line magnet aligns whole aerial groups to same-kind drone strokes and native thin-strip evidence, then merges the layers with a whole-zone rule and provenance receipts. Since RE-085 its default merge rule (`merge_rule='join'`) draws an aerial line once on its drone pieces whenever any same-line drone piece is at least `min_piece_ft` long; `merge_rule='split'` keeps the RE-080..RE-084 rule byte for byte.
 
 - An anchored camera correction can run before the magnet. It measures aerial-to-drone offsets only on paint visible in both views, fits a local displacement that fades to zero away from those anchors, keeps it only where held-out anchors improve, and moves selected aerial groups rigidly. The magnet code and settings stay unchanged.
 
@@ -73,7 +73,7 @@
 
 - `pipeline/v3/lines/replay/extend.py`: extends a frozen replay trace with traces of more screenshots in ground feet. The base keeps every mark, added strokes fill in outside its coverage, overlapping frames are deduplicated, groups crossing an edge are joined, and agreement within 1 ft and 5 degrees is measured. `test_extend.py` covers it.
 
-- `pipeline/v3/lines/magnet/`: whole-image pose search, stripe clipping, merge, vector ledger, detector audit, and blind-sector cards. See its `README.md` for the CLI.
+- `pipeline/v3/lines/magnet/`: whole-image pose search, stripe clipping, merge, vector ledger, detector audit, and blind-sector cards. See its `README.md` for the CLI. `merge.py` holds the RE-085 join rule (per straight segment: length-weighted fit through same-line drone pieces, whole line projected onto it, corners kept joined, short same-line fragments folded in, links across aerial breaks unless the break is clear pavement with no paint, fallback to the old rule with a logged reason); its settings (`merge_rule`, `min_piece_ft`, `max_angle_deg`, `straight_tol_ft`, `link_gap_ft`) live in `align.py`'s `Settings`. `test_magnet.py` `JoinTest` covers it.
 - `pipeline/v3/lines/anchored/`: guarded local camera correction plus trace-finishing helpers (RE-084). `camera.py` takes anchors only where the drone and the photo both show the paint: the magnet's own widened group fits, then stroke offsets on visible pavement (made 2-D at paint ends and curb corners). It fits a Wendland-weighted displacement field in ground feet that fades to zero away from anchors, and guards it with seeded held-out folds per linked area plus a no-worse check on a protected area. `apply` moves each selected group rigidly by its support-weighted field value. `finish.py` holds the focused retrace of handicap, curved and sign zones (stalls locked), the review rules A/B/C (a divider stops at a wedge, one colour per row, handicap outline and stripe family), out-of-scope restore, and the per-row colour decision with an optional site palette. CLI: `python -m pipeline.v3.lines.anchored fit|apply` and `python -m pipeline.v3.lines.anchored.finish retrace|review|rules|colour`. `test_anchored.py` covers it.
 
 - `pipeline/v3/lines/{twolayer,twolayer_run}.py`: same-line matching, compact camera correction, blind row guard and shared vector exports. `TWOLAYER.md` documents the private-input CLI.
@@ -165,6 +165,8 @@
 
 ## Last 10 Changes
 
+- RE-085: changed the magnet's merge rule so an aerial line the drone sees in any real piece (at least 1.5 ft) is drawn once on the drone's position, end to end, instead of green, then a gap, then a cyan aerial fill. The old rule stays selectable (`merge_rule='split'`) and reproduced RE-084 byte for byte on Fraser, Baldwin and Footlocker. On the whole Fraser lot, lines drawn in 2+ pieces fell from 17 to 4 and green-to-cyan junctions from 22 to 2; in the west lot both fell from 2 to 0. Doubles went 21 to 19 and wrong-angle crossings 5 to 4, while undrawn paint rose by 249 cells (0.15%) and the bare-pavement share rose from 0.293 to 0.296. Baldwin and Footlocker lost all their split lines with level audits. The blind check tied in all 4 sectors. See shared `RE-085/report.md` and private `RE-085/`.
+
 - RE-082: Round 1 general fixes on 6 practice and 4 untouched test photos. Fix 1 (run setup: budget 24, RE-081 daylight replayed, spotfix on the `judge=0` route, road vehicles to zone 2, three front jobs) kept. Fix 2 (paint all-or-nothing in `front/masks.py` and its keep, pad, cover and border-line side in `front/clear.py`) was kept after two reworks. Fix 3 (sky decided from the original photo, `finish_v2.original_sky`) was dropped as the default after two reworks: it is now `--option sky_from=original` only. Two zero-generation follow-ups came out of the practice grades: a pad that casts its own shadow or is a dark stain inside a removed car's shadow reach is not pasted back, and a feature paste that does not bring the feature back is withdrawn. Blind grade on the finals, by fresh Claude Code (Opus 5.5) workflow subagents: RE-082 preferred on 8 of 10 photos (RE-081 on DG Detroit and Hoover). Hoover, Glencoe and FD still have spots that are visibly worse than RE-081 (see Known Issues). See shared `RE-082/report.md` and private `RE-082/`.
 
 - RE-084: added `pipeline/v3/lines/anchored/`, a guarded local camera correction (59 anchors on paint seen in both views; 5 of 8 areas passed the held-out guard). It also finishes the Fraser west-lot aerial: a focused retrace of handicap, curved and sign zones, review rules A/B/C, and per-row colour. The unchanged magnet ran on three inputs: camera fix alone, aerial fix alone, and both. The camera fix removed f0/G-top's 4 ft cap hit and the full 3° row turn. It cut west-lot undrawn paint by 560 cells, but added 3 doubles and 1 shallow crossing, and held-out after the magnet went from 0.166 to 0.171 ft. The aerial fix put the curved apron on its painted hatch. The blind check tied in all 4 sectors. On Baldwin and Footlocker the correction did nothing (too few anchors). See shared `RE-084/report.md` and private `RE-084/`.
@@ -183,7 +185,6 @@
 
 - RE-076: blind-graded 17 pairs in Fraser sector 3. The aerial won the white wedge beside the pad; the drone won under the sign and on the blue access hatch. See shared `RE-076/report.md`, `graded.json`, and private plates.
 
-- RE-075: ran the three-zone Baldwin crop on frozen RE-055. The van and two sidewalk scraps passed; tire traces and cartons were held after visual review. Pixel proof and comparison are in shared `RE-075/` and the private review repo.
 
 
 ## Earlier sector experiments
@@ -256,6 +257,8 @@
 - `CT-039`: scaffolded the repository with README, STATUS, agent prompts, edit schema, setup guide, `.gitignore`, and bootstrap script for GIMP MCP worker setup.
 
 ## Known Issues
+
+- RE-085: the join rule leaves 4 Fraser lines in 2 pieces. Three are old-rule lines whose only drone piece is under 1.5 ft or which have none, where another line's drone stroke covers the fill. The fourth is a bent drone stroke at the NW-tail wedge: its off-line remainder is kept as its own orange stroke and redraws a 5 ft stretch of the wedge edge 0.27 ft from the green line. The far-left f0/G stall lines are now joined at 5.7-5.8 degrees off the aerial (limit 10); at 5 degrees, 9 Fraser lines would fall back to the old split.
 
 - RE-082: vehicles on the public road are still left in place. Every zone-2 road trial was held after its visual check (red SUV, Coca-Cola truck, road sedan, road cars). The whole-object spot repairs that RE-082 put on the `judge=0` route are layered over the condition stack after the keep, so a repair generation that drops a pole or lamp heads standing in front of a removed car takes them out of the final (Hoover: a pole shaft and base, three of four lamp heads). The cleared plate had them. Clear generations also still differ from run to run inside removal envelopes: an island end, a thin entrance pole (Glencoe), invented sign text (FD) and a ghost band where a minivan stood (DG) come from the generation, not from a rule. The paint rule leaves a short gap where the lot outline necks across a stripe between two bubbles (a piece longer than about two line widths). The cart-corral rails, the Puff tree canopy and dumpster, and the DG dark band by the sign pole are unchanged. Original-sky decisions (`sky_from=original`) are not safe as a default.
 
