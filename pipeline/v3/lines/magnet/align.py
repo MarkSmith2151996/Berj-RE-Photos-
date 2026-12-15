@@ -38,6 +38,14 @@ class Settings:
     zone_overlap: float = .5
     drone_duplicate: float = .8
     min_fill_ft: float = 1.5
+    # Merge rule (RE-085). 'join': an aerial line with a same-line drone piece of at least min_piece_ft is drawn once,
+    # on a length-weighted straight fit of its drone pieces, per straight segment. 'split': the RE-080..RE-084 rule
+    # (drone piece at the drone position, uncovered aerial stretches as fill at the aerial position).
+    merge_rule: str = 'join'
+    min_piece_ft: float = 1.5
+    max_angle_deg: float = 10.
+    straight_tol_ft: float = .25
+    link_gap_ft: float = 3.
     clear_no_paint: float = .15
     low_pavement: float = .2
     clear_pavement: float = .7

@@ -83,3 +83,107 @@ class MagnetTest(TestCase):
         exact = Polygon([(0,-.45),(8,0),(0,.45)]).intersection(LineString(stripe.pts))
         self.assertTrue(LineString(parts[stripe.id][0].pts).equals(exact))
         self.assertIn('clipped',notes[stripe.id])
+
+
+class Ground:
+    """Photo evidence by ground position: pavement and paint as functions of (x, y) in ft."""
+    masked = True
+
+    def __init__(self, pavement=None, paint=None):
+        self.pavement, self.paint = pavement, paint
+
+    def at(self, p):
+        yes = np.ones(p.shape[:-1],bool)
+        return (self.pavement(p) if self.pavement else yes), (self.paint(p) if self.paint else yes), yes
+
+
+def drawn(result, aerial_id):
+    return [m for m in result if any(x['id']==aerial_id for x in m['sources'])]
+
+
+class JoinTest(TestCase):
+    s = Settings()
+
+    def test_short_drone_piece_places_whole_line(self):
+        aerial = [line('a','stall_line',[(0,0),(20,0)])]
+        drone = [line('d','stall_line',[(2,.5),(6,.5)],'drone')]   # 4 ft seen: 20% of the line
+        result,ledger,_ = merge(drone,aerial,{},Ground(),self.s)
+        self.assertEqual(len(result),1)
+        path = np.asarray(result[0]['ground_ft'])
+        self.assertEqual(result[0]['tag'],'both')
+        np.testing.assert_allclose(path,[(0,.5),(20,.5)],atol=1e-6)
+        self.assertEqual({x['id'] for x in result[0]['sources']},{'a','d'})
+        self.assertTrue(any(x.startswith('joined') for r in ledger for x in r['actions']))
+
+    def test_old_rule_stays_selectable(self):
+        aerial = [line('a','stall_line',[(0,0),(20,0)])]
+        drone = [line('d','stall_line',[(6,.5),(10,.5)],'drone')]
+        result,_,_ = merge(drone,aerial,{},Ground(),replace(self.s,merge_rule='split'))
+        self.assertEqual(sorted(m['tag'] for m in result),['aerial-only','aerial-only','both'])
+
+    def test_short_fragments_fold_into_the_line(self):
+        aerial = [line('a','stall_line',[(0,0),(20,0)])]
+        drone = [line('d1','stall_line',[(2,.4),(4,.4)],'drone'), line('d2','stall_line',[(9,.4),(10.2,.4)],'drone')]
+        result,ledger,_ = merge(drone,aerial,{},Ground(),self.s)
+        self.assertEqual(len(result),1)
+        self.assertEqual({x['id'] for x in result[0]['sources']},{'a','d1','d2'})
+        np.testing.assert_allclose(np.asarray(result[0]['ground_ft']),[(0,.4),(20,.4)],atol=1e-6)
+        rows = {r['id']:r for r in ledger}
+        self.assertIn('joined into aerial line a',rows['d2']['actions'])
+
+    def test_fragment_beside_the_aerial_folds_into_the_joined_line(self):
+        # The fragment fails the same-line test against the aerial position, but runs along the joined line.
+        aerial = [line('a','stall_line',[(0,0),(20,0)])]
+        drone = [line('d','stall_line',[(2,1.),(8,1.)],'drone'), line('f','stall_line',[(14,1.3),(16,1.3)],'drone')]
+        result,_,_ = merge(drone,aerial,{},Ground(),self.s)
+        self.assertEqual(len(result),1)
+        self.assertEqual({x['id'] for x in result[0]['sources']},{'a','d','f'})
+
+    def test_bent_line_stays_joined_at_its_corner(self):
+        aerial = [line('a','zone_edge',[(0,0),(10,0),(10,8)],group='edge')]
+        drone = [line('d1','zone_edge',[(2,.4),(7,.4)],'drone'), line('d2','zone_edge',[(10.3,3),(10.3,6)],'drone')]
+        result,_,_ = merge(drone,aerial,{},Ground(),self.s)
+        self.assertEqual(len(result),1)
+        np.testing.assert_allclose(np.asarray(result[0]['ground_ft']),[(0,.4),(10.3,.4),(10.3,8)],atol=1e-6)
+
+    def test_bent_line_with_one_seen_segment_keeps_the_other_on_the_aerial(self):
+        aerial = [line('a','zone_edge',[(0,0),(10,0),(10,8)],group='edge')]
+        drone = [line('d1','zone_edge',[(2,.4),(7,.4)],'drone')]
+        result,_,_ = merge(drone,aerial,{},Ground(),self.s)
+        self.assertEqual(len(result),1)
+        np.testing.assert_allclose(np.asarray(result[0]['ground_ft']),[(0,.4),(10,.4),(10,8)],atol=1e-6)
+
+    def break_case(self, evidence):
+        aerial = [line('a','stall_line',[(0,0),(8,0)]), line('b','stall_line',[(10,0),(20,0)])]
+        drone = [line('d1','stall_line',[(1,.3),(6,.3)],'drone'), line('d2','stall_line',[(12,.3),(18,.3)],'drone')]
+        return merge(drone,aerial,{},evidence,self.s)
+
+    def test_real_painted_gap_on_clear_pavement_stays_a_gap(self):
+        gap = lambda p: (p[...,0]>8)&(p[...,0]<10)
+        result,ledger,_ = self.break_case(Ground(paint=lambda p: ~gap(p)))
+        self.assertEqual(len(result),2)
+        ends = sorted(np.asarray(m['ground_ft'])[:,0].min() for m in result)
+        self.assertAlmostEqual(ends[1],10,places=6)
+        self.assertTrue(any(x.startswith('real gap kept') for r in ledger for x in r['actions']))
+
+    def test_hidden_break_is_drawn_straight_through(self):
+        hidden = lambda p: ~((p[...,0]>8)&(p[...,0]<10))   # no pavement visible: a car over the break
+        result,_,_ = self.break_case(Ground(pavement=hidden,paint=lambda p: np.zeros(p.shape[:-1],bool)))
+        self.assertEqual(len(result),1)
+        np.testing.assert_allclose(np.asarray(result[0]['ground_ft']),[(0,.3),(20,.3)],atol=1e-6)
+
+    def test_disagreeing_drone_pieces_fall_back_to_the_old_rule(self):
+        aerial = [line('a','stall_line',[(0,0),(20,0)])]
+        drone = [line('d1','stall_line',[(2,.6),(6,.6)],'drone'), line('d2','stall_line',[(12,-.7),(16,-.7)],'drone')]
+        result,ledger,_ = merge(drone,aerial,{},Ground(),self.s)
+        old,_,_ = merge(drone,aerial,{},Ground(),replace(self.s,merge_rule='split'))
+        self.assertEqual([m['ground_ft'] for m in result],[m['ground_ft'] for m in old])
+        row = next(r for r in ledger if r['id']=='a')
+        self.assertTrue(row['actions'][0].startswith('old rule: drone pieces disagree'))
+
+    def test_fit_turned_past_the_limit_falls_back(self):
+        aerial = [line('a','stall_line',[(0,0),(20,0)])]
+        drone = [line('d','stall_line',[(2,.2),(8,.2+6*np.tan(np.radians(4)))],'drone')]
+        _,ledger,_ = merge(drone,aerial,{},Ground(),replace(self.s,max_angle_deg=3.))
+        row = next(r for r in ledger if r['id']=='a')
+        self.assertTrue(row['actions'][0].startswith('old rule: fitted angle 4.0 deg'))

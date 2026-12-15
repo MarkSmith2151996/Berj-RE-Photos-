@@ -59,10 +59,263 @@ def runs(p, keep, s):
     return [p[a:b] for a,b in zip(breaks[::2],breaks[1::2]) if b-a>=2 and (b-a)*s.sample_ft>=s.min_fill_ft]
 
 
+def straight_segments(pts, tol):
+    """Vertex index pairs of a polyline's straight segments (Douglas-Peucker split points at `tol` ft)."""
+    keep, stack = {0, len(pts)-1}, [(0, len(pts)-1)]
+    while stack:
+        i, j = stack.pop()
+        if j-i < 2:
+            continue
+        chord, mid = pts[j]-pts[i], pts[i+1:j]-pts[i]
+        size = np.linalg.norm(chord)
+        off = np.abs(chord[0]*mid[:,1]-chord[1]*mid[:,0])/size if size > 0 else np.linalg.norm(mid,axis=1)
+        k = int(np.argmax(off))
+        if off[k] > tol:
+            keep.add(i+1+k)
+            stack += [(i,i+1+k),(i+1+k,j)]
+    idx = sorted(keep)
+    return list(zip(idx[:-1],idx[1:]))
+
+
+def unit(v):
+    return v/np.linalg.norm(v)
+
+
+def heading(u):
+    return np.degrees(np.arctan2(u[1],u[0])) % 180
+
+
+def assign(a, segments, pieces, caches, s):
+    """Per drone piece, the straight aerial segment each sample runs along (-1: none). Same distance and direction
+    test as the same-line rule; the first and last segments also take samples past the aerial line's free ends."""
+    out = {}
+    for d in pieces:
+        q, angles = caches[d]
+        best, which = np.full(len(q),np.inf), np.full(len(q),-1)
+        for k,(i,j) in enumerate(segments):
+            p0, size = a.pts[i], np.linalg.norm(a.pts[j]-a.pts[i])
+            u = unit(a.pts[j]-p0)
+            t = np.clip((q-p0)@u, -np.inf if k == 0 else 0., np.inf if k == len(segments)-1 else size)
+            dist = np.linalg.norm(q-p0-t[:,None]*u,axis=1)
+            ok = (dist<s.same_ft) & direction_match(angles,heading(u),s) & (dist<best)
+            best[ok], which[ok] = dist[ok], k
+        out[d] = which
+    return out
+
+
+def weighted_fit(chunks):
+    """Straight line through drone samples, each piece weighted by its length; `chunks` holds (samples, ft per sample)."""
+    q = np.vstack([p for p,_ in chunks])
+    w = np.concatenate([np.full(len(p),ft) for p,ft in chunks])
+    c = (q*w[:,None]).sum(0)/w.sum()
+    x = q-c
+    return q, c, np.linalg.eigh((x*w[:,None]).T@x)[1][:,-1]
+
+
+def spread_about(q, c, u):
+    r = (q-c)@np.array([-u[1],u[0]])
+    return float(r.max()-r.min())
+
+
+def fit_check(chunks, chords, s):
+    """Fit, then refuse when the pieces spread wider than same_ft or the fit turns more than max_angle_deg from any chord.
+    The spread is taken about the fit and about a line along the pieces' own length-weighted direction, so parallel
+    pieces offset from each other (which a tilted fit could bridge) count as disagreeing."""
+    q, c, u = weighted_fit(chunks)
+    if u@chords[0] < 0:
+        u = -u
+    own = np.zeros((2,2))
+    for p,ft in chunks:
+        if len(p) >= 2 and np.ptp(p,axis=0).any():
+            v = np.linalg.eigh(np.cov((p-p.mean(0)).T))[1][:,-1]
+            own += len(p)*ft*np.outer(v,v)
+    spread = spread_about(q,c,u)
+    if own.any():
+        spread = max(spread,spread_about(q,c,np.linalg.eigh(own)[1][:,-1]))
+    angle = max(float(np.degrees(np.arccos(min(1.,abs(u@v))))) for v in chords)
+    why = (f'drone pieces disagree (spread {spread:.2f} ft > same_ft {s.same_ft} ft)' if spread > s.same_ft else
+           f'fitted angle {angle:.1f} deg off the aerial (limit {s.max_angle_deg} deg)' if angle > s.max_angle_deg else '')
+    return (c, u), dict(spread_ft=round(spread,3), angle_deg=round(angle,2)), why
+
+
+def corner(first, second, vertex, s):
+    """Shared vertex of two consecutive segment lines: their intersection when it lies within twice same_ft of the
+    aerial corner; otherwise the midpoint of the corner's projections onto both lines."""
+    (c1,u1),(c2,u2) = first, second
+    try:
+        x = c1+np.linalg.solve(np.column_stack([u1,-u2]),c2-c1)[0]*u1
+        if np.linalg.norm(x-vertex) <= 2*s.same_ft:
+            return x
+    except np.linalg.LinAlgError:
+        pass
+    return (c1+((vertex-c1)@u1)*u1+c2+((vertex-c2)@u2)*u2)/2
+
+
+def per_piece_ft(d, caches):
+    return length(d.pts)/len(caches[d][0])
+
+
+def place(a, segments, which, caches, s):
+    """One aerial line drawn once on its drone pieces: each straight segment with a drone piece of at least
+    min_piece_ft on it follows the pieces' length-weighted fit; segments the drone does not see keep the aerial
+    position; consecutive segments share their corner; the ends reach the furthest end of either source.
+    Returns (path, receipt, '') or (None, receipt, reason)."""
+    lines, seen, receipt = [], {}, []
+    for k,(i,j) in enumerate(segments):
+        chord = unit(a.pts[j]-a.pts[i])
+        chunks = [(caches[d][0][w==k],per_piece_ft(d,caches)) for d,w in which.items() if (w==k).any()]
+        longest = max((len(p)*ft for p,ft in chunks),default=0.)
+        if longest >= s.min_piece_ft:
+            line, stats, why = fit_check(chunks,[chord],s)
+            receipt.append(dict(segment=k,drone_ft=round(sum(len(p)*ft for p,ft in chunks),2),**stats))
+            if why:
+                return None, receipt, f'segment {k}: {why}' if len(segments) > 1 else why
+            lines.append(line)
+            seen[k] = np.vstack([p for p,_ in chunks])
+        else:
+            lines.append((a.pts[i],chord))
+    if not seen:
+        return None, receipt, f'no straight segment has a drone piece of at least min_piece_ft ({s.min_piece_ft} ft)'
+    def end(k, vertex, pick):
+        c, u = lines[k]
+        t = [(vertex-c)@u, *(((seen[k]-c)@u).tolist() if k in seen else [])]
+        return c+pick(t)*u
+    path = [end(0,a.pts[0],min)]
+    for k,(i,j) in enumerate(segments):
+        if k:
+            path.append(corner(lines[k-1],lines[k],a.pts[i],s))
+        if k not in seen:
+            path.extend(a.pts[i+1:j])
+    path.append(end(len(segments)-1,a.pts[-1],max))
+    return np.asarray(path), receipt, ''
+
+
+def straight_extent(c, u, points):
+    t = (np.vstack(points)-c)@u
+    return np.array([c+t.min()*u,c+t.max()*u])
+
+
+FILL_NOTES = ('uncovered stretches offered as fill', 'covered by drone or below minimum fill length')
+
+
+def link_and_fold(joins, plain, kept, extensions, partners, caches, evidence, ledger, key, note, linked_away, s):
+    """Join rule, after every aerial line is placed. (1) Aerial breaks: a straight joined line and a collinear same-kind
+    straight line (joined, or aerial with no same-line drone piece) within link_gap_ft become one line, unless the
+    break is clear pavement without paint in the photo; stripes clipped from one outline stay apart. (2) Fragments:
+    a drone piece with no aerial partner that runs along a straight joined line (same-line test against the joined
+    position) is folded into it when the refit still passes. A refused link or fold is logged and changes nothing."""
+    def clear(p0, p1):
+        # Inside the break only: its two ends lie on the lines' own paint.
+        inside = dens(np.array([p0,p1]),s.tree_step_ft)[1:-1]
+        if not len(inside):
+            return False
+        pavement, paint, _ = evidence.at(inside)
+        return pavement.mean()>s.clear_pavement and (paint&pavement).sum()/max(1,pavement.sum())<s.clear_no_paint
+
+    def frame(J):
+        return J['path'][0], unit(J['path'][-1]-J['path'][0])
+
+    def chords(members):
+        return [unit(m.pts[-1]-m.pts[0]) for m in members]
+
+    nodes = [('joined',J,J['path'],J['members']) for J in joins if J['straight']]
+    nodes += [('plain',a,a.pts,[a]) for a,_ in plain if len(straight_segments(a.pts,s.straight_tol_ft))==1]
+    root = list(range(len(nodes)))
+
+    def find(i):
+        while root[i] != i:
+            root[i] = root[root[i]]
+            i = root[i]
+        return i
+
+    for i,(kind_i,_,px,mi) in enumerate(nodes):
+        if kind_i != 'joined':
+            continue
+        c,u = frame(nodes[i][1])
+        n = np.array([-u[1],u[0]])
+        for j,(kind_j,_,py,mj) in enumerate(nodes):
+            if j == i or (kind_j == 'joined' and j < i) or mj[0].kind != mi[0].kind:
+                continue
+            if {key(m) for m in mj} & {key(m) for m in mi}:
+                continue
+            if np.abs((py-c)@n).max() > s.same_ft or np.degrees(np.arccos(min(1.,abs(unit(py[-1]-py[0])@u)))) > s.max_angle_deg:
+                continue
+            tx, ty = (px-c)@u, (py-c)@u
+            gap = max(ty.min()-tx.max(), tx.min()-ty.max())
+            if gap > s.link_gap_ft:
+                continue
+            if gap > 0:
+                lo, hi = (tx.max(),ty.min()) if ty.min() >= tx.max() else (ty.max(),tx.min())
+                if clear(c+lo*u,c+hi*u):
+                    for m,other in [*((m,mj) for m in mi),*((m,mi) for m in mj)]:
+                        note(m,f'real gap kept: {gap:.2f} ft of clear pavement without paint in the aerial break to '+
+                               ', '.join(x.id for x in other))
+                    continue
+            root[find(j)] = find(i)
+    components = defaultdict(list)
+    for i in range(len(nodes)):
+        components[find(i)].append(nodes[i])
+    for group in components.values():
+        if len(group) < 2:
+            continue
+        Js = [x[1] for x in group if x[0] == 'joined']
+        members = [m for x in group for m in x[3]]
+        chunks = [c for J in Js for c in J['chunks']]
+        line, stats, why = fit_check(chunks,chords(members),s)
+        if why:
+            for m in members:
+                note(m,f'not linked across the aerial break: {why}')
+            continue
+        c,u = line
+        for J in Js:
+            joins.remove(J)
+        joins.append(dict(members=members,pieces=[d for J in Js for d in J['pieces']],straight=True,chunks=chunks,
+                          fits=[f for J in Js for f in J['fits']]+[dict(linked=[m.id for m in members],**stats)],
+                          leftover={d:v for J in Js for d,v in J['leftover'].items()},linked=[m.id for m in members],
+                          path=straight_extent(c,u,[*(m.pts for m in members),*(p for p,_ in chunks)])))
+        for kind,b,_,_ in group:
+            if kind == 'plain':
+                linked_away.add(b)
+                row = ledger[key(b)]
+                row['actions'] = [x for x in row['actions'] if not x.startswith('old rule') and x not in FILL_NOTES]
+    fragments = sorted((d for d in kept if not d.glyph and d not in extensions and not partners[d] and d in caches),
+                       key=lambda m:-length(m.pts))
+    for f in fragments:
+        q, angles = caches[f]
+        best = None
+        for J in joins:
+            if not J['straight'] or J['members'][0].kind != f.kind:
+                continue
+            c,u = frame(J)
+            t = np.clip((q-c)@u,0.,np.linalg.norm(J['path'][-1]-c))
+            dist = np.linalg.norm(q-c-t[:,None]*u,axis=1)
+            ok = (dist<s.same_ft) & direction_match(angles,heading(u),s)
+            if ok.mean() >= s.drone_overlap and (best is None or dist[ok].mean() < best[0]):
+                best = (dist[ok].mean(),J,ok)
+        if best is None:
+            continue
+        _,J,ok = best
+        chunks = J['chunks']+[(q[ok],per_piece_ft(f,caches))]
+        line, stats, why = fit_check(chunks,chords(J['members']),s)
+        if why:
+            note(f,f'runs along joined line {J["members"][0].id} but not folded in: {why}')
+            continue
+        c,u = line
+        J.update(chunks=chunks,path=straight_extent(c,u,[*(m.pts for m in J['members']),*(p for p,_ in chunks)]))
+        J['pieces'].append(f)
+        J['leftover'][f] = ~ok
+        J['fits'].append(dict(folded=f.id,**stats))
+        extensions[f] = None
+
+
 def merge(drone, aerial, log, evidence, s):
     ledger = {f'{side}:{m.id}': dict(id=m.id, source=m.source, actions=[], outputs=[])
               for side, layer in [('drone',drone),('aerial',aerial)] for m in layer}
     outputs, fills, extensions, partners, parents = [], [], {}, defaultdict(list), {}
+    join = s.merge_rule == 'join'
+    if s.merge_rule not in ('join','split'):
+        raise ValueError(f'Unknown merge_rule: {s.merge_rule}')
+    joins, plain, joined_note, linked_away = [], [], {}, set()
 
     def key(m):
         return parents.get(m, ('drone' if m.source in ('drone','native-strip') else 'aerial')+':'+m.id)
@@ -142,6 +395,8 @@ def merge(drone, aerial, log, evidence, s):
     kd = {k:indexed(v,caches) for k,v in recorded.items() if v}
     for a in remaining:
         if a.glyph or a.kind not in kd:
+            if join:
+                note(a,'old rule: not a line' if a.glyph else 'old rule: no drone line of this kind')
             fills.append((a,a.pts))
             continue
         p,t = caches[a]
@@ -158,6 +413,26 @@ def merge(drone, aerial, log, evidence, s):
                 good.append(d)
         for d in good:
             partners[d].append(a)
+        if join:
+            free = [d for d in good if d not in extensions]
+            path, receipt = None, []
+            if free:
+                segments = straight_segments(a.pts,s.straight_tol_ft)
+                which = assign(a,segments,free,caches,s)
+                path, receipt, why = place(a,segments,which,caches,s)
+            else:
+                why = 'its drone pieces are already drawn with another line' if good else 'no same-line drone piece'
+            if path is not None:
+                chunks = [(caches[d][0][w>=0],per_piece_ft(d,caches)) for d,w in which.items()]
+                joins.append(dict(members=[a],pieces=free,path=path,fits=receipt,chunks=chunks,straight=len(segments)==1,
+                                  leftover={d:w<0 for d,w in which.items()},linked=[]))
+                for d in free:
+                    extensions[d] = None
+                continue
+            ledger[key(a)]['join'] = dict(old_rule=why,fits=receipt)
+            note(a,f'old rule: {why}')
+            if not good:
+                plain.append((a,len(fills)))
         if cov.mean()>=s.aerial_overlap and len(a.pts)==2 and good:
             # One drone-position owner, even when several contiguous fragments support the line.
             existing = [m for m in good if m in extensions]
@@ -177,6 +452,28 @@ def merge(drone, aerial, log, evidence, s):
         fill = runs(p,~cov,s)
         fills.extend((a,q) for q in fill)
         note(a,'uncovered stretches offered as fill' if fill else 'covered by drone or below minimum fill length')
+    if join:
+        link_and_fold(joins,plain,kept,extensions,partners,caches,evidence,ledger,key,note,linked_away,s)
+        for J in joins:
+            names = ', '.join(m.id for m in J['members'])
+            owner = max(J['pieces'],key=lambda m:length(m.pts))
+            extensions[owner] = (J['path'],J['pieces'])
+            for d in J['pieces']:
+                if d is not owner:
+                    extensions[d] = None
+                joined_note[d] = f'joined into aerial line {names}'
+                for j,r in enumerate(runs(caches[d][0],J['leftover'][d],s)):
+                    rest = replace(d,id=f'{d.id}~rest{j}',pts=r)
+                    parents[rest] = key(d)
+                    kept.append(rest)
+                    note(d,'part off the joined line kept as its own stroke')
+            partners[owner].extend(m for m in J['members'] if m not in partners[owner])
+            for m in J['members']:
+                ledger[key(m)]['join'] = dict(members=[x.id for x in J['members']],pieces=[d.id for d in J['pieces']],
+                                              segments_fitted=J['fits'],linked=J['linked'])
+                note(m,'joined: drawn once on its drone pieces' if len(J['members'])==1 else
+                       'joined: drawn once on its drone pieces, linked across an aerial break with '+
+                       ', '.join(x.id for x in J['members'] if x is not m))
 
     def visibility(path):
         pavement,paint,lot = evidence.at(dens(path,s.tree_step_ft))
@@ -185,16 +482,18 @@ def merge(drone, aerial, log, evidence, s):
     for d in kept:
         owned = extensions.get(d,(d.pts,[d]))
         if owned is None:
-            note(d,'combined with another fragment of the same line')
+            note(d,joined_note.get(d,'combined with another fragment of the same line'))
             continue
         path, bundle = owned
         air = [a for fragment in bundle for a in partners[fragment]]
         v, p, _, lot = visibility(path) if not air else (1.,1.,1.,1.)
         if not air and v<s.low_pavement and p<s.low_pavement and (not evidence.masked or lot<s.low_pavement):
             note(d,'dropped: off pavement'); continue
-        note(d,'drawn with aerial' if air else 'drawn from drone')
+        note(d,joined_note.get(d,'drawn with aerial' if air else 'drawn from drone'))
         emit(d,path,'both' if air else 'drone-only',[*bundle,*air,*(b for a in bundle for b in duplicates[a])])
     for a,p in fills:
+        if a in linked_away:
+            continue
         v, bare, share, lot = visibility(p)
         if v<s.low_pavement and bare<s.low_pavement and (not evidence.masked or lot<s.low_pavement):
             note(a,'fill dropped: off pavement')
