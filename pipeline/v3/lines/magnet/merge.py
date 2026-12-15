@@ -6,7 +6,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 from shapely import LineString, get_parts, polygonize, snap, unary_union
 
-from .align import dens, groups, trees
+from .align import Line, dens, groups, trees
 
 
 def length(p):
@@ -190,6 +190,13 @@ def place(a, segments, which, caches, s):
     return np.asarray(path), receipt, ''
 
 
+def off_path(path, d, caches, s):
+    """Samples of drone piece d that do not run along the drawn path (same distance and direction test)."""
+    p, t = samples(Line('', '', '', path, ''), s)
+    dist, j = cKDTree(p).query(caches[d][0])
+    return ~((dist<s.same_ft) & direction_match(caches[d][1],t[j],s))
+
+
 def straight_extent(c, u, points):
     t = (np.vstack(points)-c)@u
     return np.array([c+t.min()*u,c+t.max()*u])
@@ -271,13 +278,13 @@ def link_and_fold(joins, plain, kept, extensions, partners, caches, evidence, le
             joins.remove(J)
         joins.append(dict(members=members,pieces=[d for J in Js for d in J['pieces']],straight=True,chunks=chunks,
                           fits=[f for J in Js for f in J['fits']]+[dict(linked=[m.id for m in members],**stats)],
-                          leftover={d:v for J in Js for d,v in J['leftover'].items()},linked=[m.id for m in members],
                           path=straight_extent(c,u,[*(m.pts for m in members),*(p for p,_ in chunks)])))
         for kind,b,_,_ in group:
             if kind == 'plain':
                 linked_away.add(b)
                 row = ledger[key(b)]
                 row['actions'] = [x for x in row['actions'] if not x.startswith('old rule') and x not in FILL_NOTES]
+                row['merge_rule'] = [x for x in row.get('merge_rule',[]) if x['part'] != b.id]
     fragments = sorted((d for d in kept if not d.glyph and d not in extensions and not partners[d] and d in caches),
                        key=lambda m:-length(m.pts))
     for f in fragments:
@@ -303,7 +310,6 @@ def link_and_fold(joins, plain, kept, extensions, partners, caches, evidence, le
         c,u = line
         J.update(chunks=chunks,path=straight_extent(c,u,[*(m.pts for m in J['members']),*(p for p,_ in chunks)]))
         J['pieces'].append(f)
-        J['leftover'][f] = ~ok
         J['fits'].append(dict(folded=f.id,**stats))
         extensions[f] = None
 
@@ -424,12 +430,11 @@ def merge(drone, aerial, log, evidence, s):
                 why = 'its drone pieces are already drawn with another line' if good else 'no same-line drone piece'
             if path is not None:
                 chunks = [(caches[d][0][w>=0],per_piece_ft(d,caches)) for d,w in which.items()]
-                joins.append(dict(members=[a],pieces=free,path=path,fits=receipt,chunks=chunks,straight=len(segments)==1,
-                                  leftover={d:w<0 for d,w in which.items()},linked=[]))
+                joins.append(dict(members=[a],pieces=free,path=path,fits=receipt,chunks=chunks,straight=len(segments)==1))
                 for d in free:
                     extensions[d] = None
                 continue
-            ledger[key(a)]['join'] = dict(old_rule=why,fits=receipt)
+            ledger[key(a)].setdefault('merge_rule',[]).append(dict(part=a.id,old_rule=why,fits=receipt))
             note(a,f'old rule: {why}')
             if not good:
                 plain.append((a,len(fills)))
@@ -462,15 +467,15 @@ def merge(drone, aerial, log, evidence, s):
                 if d is not owner:
                     extensions[d] = None
                 joined_note[d] = f'joined into aerial line {names}'
-                for j,r in enumerate(runs(caches[d][0],J['leftover'][d],s)):
+                for j,r in enumerate(runs(caches[d][0],off_path(J['path'],d,caches,s),s)):
                     rest = replace(d,id=f'{d.id}~rest{j}',pts=r)
                     parents[rest] = key(d)
                     kept.append(rest)
                     note(d,'part off the joined line kept as its own stroke')
             partners[owner].extend(m for m in J['members'] if m not in partners[owner])
             for m in J['members']:
-                ledger[key(m)]['join'] = dict(members=[x.id for x in J['members']],pieces=[d.id for d in J['pieces']],
-                                              segments_fitted=J['fits'],linked=J['linked'])
+                ledger[key(m)].setdefault('merge_rule',[]).append(dict(part=m.id,joined=[x.id for x in J['members']],
+                                                                      pieces=[d.id for d in J['pieces']],fits=J['fits']))
                 note(m,'joined: drawn once on its drone pieces' if len(J['members'])==1 else
                        'joined: drawn once on its drone pieces, linked across an aerial break with '+
                        ', '.join(x.id for x in J['members'] if x is not m))
