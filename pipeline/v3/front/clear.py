@@ -20,6 +20,7 @@ from pipeline.v3.cleanslate.concrete import Stack, dilate, inward
 from pipeline.v3.cleanslate.ground_features import component, paste, presence
 
 from .common import Run, StageError, dump, image, load, mask, mask_sha, px, sha, write, write_mask
+from .masks import pavement_residual
 
 GENERATED_WIDTH = 1449  # what the built-in image tool returns, whatever the input size
 GENERATOR_WOBBLE = 2.25  # landmark p90, in generated pixels, of a sound tile (accepted Fraser tiles: up to 1.45)
@@ -45,6 +46,9 @@ def regions(run: Run, late: bool = True) -> dict:
     # An object that stays (a pedestrian on the public sidewalk who overlaps the lot in the picture)
     # stays whole: its pixels are neither edited nor shown to the model.
     guard = dilate(m['kept_objects'], px(4, s, 3))
+    road = folder / 'road.png'      # vehicles on the public road: zone 2 removes them whole, so the clear leaves them whole
+    if road.exists():
+        guard |= dilate(mask(road), px(4, s, 3))
     planned = str(run.options.get('judge', '1')) != '0'
     reserved_path = run.dir('spotfix') / 'reserved.png'
     reserved = mask(reserved_path) if planned and reserved_path.exists() else np.zeros_like(guard)
@@ -77,6 +81,7 @@ def regions(run: Run, late: bool = True) -> dict:
         m['envelope'] = envelope | extra
         edit = edit | (dilate(extra, edge) & context & ~m['building'] & ~guard)
     m.update(edit=edit, context=context, fixed=fixed, fixed_open=fixed_open, object_reach_px=reach,
+             all_paint=not (run.flag('legacy_paint') or not run.relative),
              object_short_px=float(np.median(short)) if short else 0.0,
              object_area_px=float(np.median(areas)) if areas else 0.0)
     return m
@@ -161,6 +166,26 @@ def consensus_keep(base: np.ndarray, plate: np.ndarray, m: dict, s: float) -> tu
     not_paint = ~dilate(m['paint'], px(3, s, 1))
     painted = np.bincount(labels[~not_paint], minlength=count) > .5 * stats[:, cv.CC_STAT_AREA]
     big &= ~painted
+    flat_paint = 0
+    if m.get('all_paint'):
+        # Paint is all-or-nothing: a coloured piece lying flat on the open lot, clear of the lot's edge, is
+        # paint the mask missed (faded hatching, a symbol), not a fixture. A wheel stop or a bollard base
+        # stands up and casts its own shadow; a painted curb lies at the lot's edge. Only those come back.
+        from .masks import raised
+        d_l, _, t_l, _, _ = pavement_residual(base, open_ground, s)
+        interior = m['lot'] & ~dilate(~m['lot'], px(6, s, 3))
+        rim = px(8, s, 3)
+        for index in np.flatnonzero(big):
+            x, y, w, h = (int(v) for v in stats[index, :4])
+            pad = rim + 2
+            l, t, r, b = max(0, x - pad), max(0, y - pad), min(base.shape[1], x + w + pad), min(base.shape[0], y + h + pad)
+            part = labels[t:b, l:r] == index
+            if interior[t:b, l:r][part].mean() < .9:
+                continue
+            up, _ = raised(d_l[t:b, l:r], t_l, part, rim, open_ground[t:b, l:r])
+            if not up:
+                big[index] = False
+                flat_paint += 1
     fixtures = big[labels] & not_paint          # a line that touches a kept fixture (grass, a wheel stop) is still paint
     keep |= fixtures
     # Things that stand out from the pavement, smaller than a vehicle, that the photo and the plate
@@ -199,7 +224,7 @@ def consensus_keep(base: np.ndarray, plate: np.ndarray, m: dict, s: float) -> tu
     standing = big[labels]
     keep |= standing
     return keep, dict(grain_level=round(level, 2), window=window, sigma=round(sigma, 2), pixels=int(keep.sum()),
-                      coloured_over=round(coloured, 1), coloured_fixture_pixels=int(fixtures.sum()),
+                      coloured_over=round(coloured, 1), coloured_fixture_pixels=int(fixtures.sum()), flat_paint_dropped=flat_paint,
                       stands_out_over=round(stands_out, 1), standing_fixture_pixels=int(standing.sum()),
                       standing_fixtures=int(big.sum()))
 
@@ -707,6 +732,71 @@ def clear(run: Run) -> dict:
                 second_looks_applied=sum(r['applied'] for r in looks))
 
 
+FEATURE_BUSY = .3     # share of a cover's ring that may be marks or removals before it is not a fixture of open pavement
+PAD_UNDER_REMOVAL = .1    # share of a pad a removed vehicle may cover and the rest still come back
+
+
+def ring_busy(part: np.ndarray, busy: np.ndarray) -> float:
+    """Share of the ring around a found feature (5 to 14 px out) that is marks, paint or removals."""
+    ring = dilate(part, 14) & ~dilate(part, 5)
+    return float(busy[ring].mean()) if ring.any() else 0.0
+
+
+def pad_to_restore(wide: np.ndarray, part: np.ndarray, edit: np.ndarray, lot: np.ndarray, envelope: np.ndarray) -> np.ndarray | None:
+    """The part of a missing pad (and its apron) to paste back: only what the clear edited.
+
+    Pixels outside the edit still show the photo's own pad. Pixels a removed vehicle covered are not
+    known and stay as cleared. When more than a tenth of the pad lay under removals it is left alone
+    (None): the rest would be a guess at its shape.
+    """
+    if not part.any() or (part & envelope).sum() > PAD_UNDER_REMOVAL * part.sum():
+        return None
+    return wide & edit & lot & ~envelope
+
+
+def border_lines(base: np.ndarray, paint: np.ndarray, edit: np.ndarray, envelope: np.ndarray, line: float) -> np.ndarray:
+    """Painted lines the lot's outline runs along: their pieces inside the edit come back from the photo.
+
+    Paint is all-or-nothing. Where the outline runs along a painted line, the line's larger part lies
+    outside the edit and stays as photographed, so wiping the pieces inside would cut gaps into it. A
+    paint piece lying (four fifths or more) within a line's width of the outline is such a line's inside
+    part when its own colour continues just past the outline over at least as many pixels as the piece
+    has; it comes back with the line-coloured pixels beside it in that band. A stall line that ends at
+    the outline runs across the band, so most of it lies further in and stays wiped. Nothing within a
+    removed object's envelope comes back. ``line`` is the lot's measured paint half width.
+    """
+    band = 2 * int(np.ceil(line)) + 2
+    outside = ~edit
+    near_in = edit & dilate(outside, band)
+    near_out = outside & dilate(edit, band)
+    lab = cv.cvtColor(base, cv.COLOR_BGR2LAB).astype(np.float32)
+    back = np.zeros(edit.shape, bool)
+    h, w = edit.shape
+    count, labels, stats, _ = cv.connectedComponentsWithStats((paint & edit).astype(np.uint8), 8)
+    for i in range(1, count):
+        x, y, bw, bh, area = (int(v) for v in stats[i])
+        if area < 4:
+            continue
+        pad = max(bw, bh) + 2 * band
+        l, t, r, b = max(0, x - pad), max(0, y - pad), min(w, x + bw + pad), min(h, y + bh + pad)
+        piece = labels[t:b, l:r] == i
+        if near_in[t:b, l:r][piece].mean() < .8:
+            continue
+        window = lab[t:b, l:r]
+        colour = np.median(window[piece], axis=0)
+        ground = edit[t:b, l:r] & ~paint[t:b, l:r] & ~envelope[t:b, l:r]
+        if ground.sum() < 20:
+            continue
+        contrast = float(np.linalg.norm(colour - np.median(window[ground], axis=0)))
+        if contrast < 15:
+            continue
+        like = np.linalg.norm(window - colour, axis=2) < .5 * contrast
+        if (like & near_out[t:b, l:r]).sum() < area:
+            continue
+        back[t:b, l:r] |= piece | (like & near_in[t:b, l:r] & dilate(piece, band))
+    return back & edit & ~dilate(envelope, 2)
+
+
 def condition(run: Run) -> dict:
     """Real cracks, joints, patches and stains back; ground features replayed; keep on top."""
     source, folder = run.dir('clear'), run.dir('condition')
@@ -731,10 +821,11 @@ def condition(run: Run) -> dict:
     clean = m['lot'] & edit & ~dilate(m['envelope'], margin) & ~dilate(keep, px(5, s, 2))
     open_area = clean & ~dilate(m['paint'], px(3, s, 1))
     lighter = run.dir('masks') / 'lighter.png'
+    lighter_px = mask(lighter) if run.relative and lighter.exists() else np.zeros(m['lot'].shape, bool)
     if run.relative and lighter.exists():   # faded paint and litter are lighter than their pavement; condition is darker
-        open_area &= ~mask(lighter)
+        open_area &= ~lighter_px
     elements = c.conditions(base[sl], open_area[sl], m['water'][sl])
-    traces = 0
+    traces = shadow_tails = 0
     if run.relative:
         # A dark edge that runs along a painted line is the line's own trace (its dirt edge, its
         # shadow side), not pavement condition: a mark lying mostly within a line's width of paint goes.
@@ -743,6 +834,23 @@ def condition(run: Run) -> dict:
         beside = dilate(m['paint'], 2 * int(np.ceil(line)) + 2)[sl]
         real = [e for e in elements if not e[2].any() or beside[e[1][1]:e[1][3], e[1][0]:e[1][2]][e[2]].mean() <= .5]
         traces, elements = len(elements) - len(real), real
+        # A removed object's shadow reaches past what was traced at a low sun, as far as half its short
+        # side: a dark patch or stain touching that reach is the shadow's tail, not pavement condition,
+        # and so is a "crack" there broader than a crack is (a tail is long and dark too). Thin cracks
+        # and joints keep the narrower margin above.
+        if m['object_short_px']:
+            reach = dilate(m['envelope'], max(margin, round(.5 * m['object_short_px'])))[sl]
+            thick = px(6, s, 2)
+
+            def tail(e) -> bool:
+                if not e[2].any() or not reach[e[1][1]:e[1][3], e[1][0]:e[1][2]][e[2]].any():
+                    return False
+                if e[0] in ('patches', 'stains'):
+                    return True
+                return float(cv.distanceTransform(e[2].astype(np.uint8), cv.DIST_L2, 3).max()) > thick
+
+            kept = [e for e in elements if e[0] == 'puddles' or not tail(e)]
+            shadow_tails, elements = len(elements) - len(kept), kept
     layers = c.condition_layers(base[sl], plate[sl], open_area[sl], elements)
     counts = {}
     for kind in c.TYPES:
@@ -761,34 +869,63 @@ def condition(run: Run) -> dict:
         # A cover or a drain is permanent: it comes back as photographed, rim and all, whether the
         # model drew something there or not. Its apron is its own length, faded out over the outer quarter.
         whole = run.relative and row['type'] != 'concrete_pad'
+        if whole and part.any():
+            # A cover or a drain is a fixture of open pavement. One found among lighter marks, paint or
+            # removed things (a dark gap between a cart corral's rails) is not one: pasting it "rim and
+            # all" would bring those back as a see-through box.
+            busy = ring_busy(part, lighter_px[cut] | m['paint'][cut] | m['envelope'][cut])
+            if busy > FEATURE_BUSY:
+                row.update(present_new=before, verified=False, skipped=f'not on open pavement ({busy:.0%} of its ring is marks or removals)')
+                continue
         if part.any() and (whole or not before['present']):
-            wide = part
+            wide, held, at, there = part, part, (l, t), cut
             if run.relative:    # a missing pad comes back with an apron half its own length, where the pavement is open
                 ys, xs = np.nonzero(part)
                 length = int(max(np.ptp(xs), np.ptp(ys))) + 1
-                apron = dilate(part, max(1, round((1.0 if whole else .5) * length)))
-                wide = part | (apron & m['lot'][cut] & ~m['envelope'][cut] & ~m['paint'][cut])
-            pasted = paste(base[cut], stack.frame[cut], wide, m['lot'][cut], m['envelope'][cut], m['paint'][cut],
+                reach = max(1, round((1.0 if whole else .5) * length))
+                if row['type'] == 'concrete_pad':
+                    # Pads stay. The apron and the ring the paste reads around it need room past the
+                    # pad's own window; a pad the outline cuts or a vehicle's edge touches is still whole
+                    # in the photo outside the edit, so only its edited part comes back.
+                    H, W = base.shape[:2]
+                    L, T = max(0, l - reach - 16), max(0, t - reach - 16)
+                    Rr, B = min(W, r + reach + 16), min(H, b + reach + 16)
+                    held = np.zeros((B - T, Rr - L), bool)
+                    held[t - T:b - T, l - L:r - L] = part
+                    at, there = (L, T), np.s_[T:B, L:Rr]
+                apron = dilate(held, reach)
+                wide = held | (apron & m['lot'][there] & ~m['envelope'][there] & ~m['paint'][there] & ~lighter_px[there])
+                if row['type'] == 'concrete_pad':
+                    trimmed = pad_to_restore(wide, held, edit[there], m['lot'][there], m['envelope'][there])
+                    wide = wide if trimmed is None else trimmed
+            pasted = paste(base[there], stack.frame[there], wide, m['lot'][there], m['envelope'][there], m['paint'][there],
                            pad=row['type'] == 'concrete_pad')
             if pasted:
                 rgb, alpha, gain = pasted
                 if whole:
                     depth = cv.distanceTransform(wide.astype(np.uint8), cv.DIST_L2, 3)
                     soft = np.clip(depth / max(2.0, .25 * length), 0, 1)
-                    soft[part] = 1
+                    soft[held] = 1
                     alpha = np.minimum(alpha, np.uint8(soft * 255))
                 if str(run.options.get('judge', '1')) != '0':
-                    alpha = np.where(edit[cut], alpha, 0).astype(np.uint8)
-                stack.add(f"{row['id']} {row['type']}", rgb, alpha, origin=(l, t))
+                    alpha = np.where(edit[there], alpha, 0).astype(np.uint8)
+                stack.add(f"{row['id']} {row['type']}", rgb, alpha, origin=at)
                 row.update(restored=True, gain=gain)
         row['present_new'] = presence(base[cut], stack.frame[cut], part, ring)
         # No hand review: a proposal counts as a feature when the source shows it and the result keeps it.
         row['verified'] = bool(part.any() and row['present_new']['present'])
     dump(folder / 'features.json', rows)
+    border = np.zeros(base.shape[:2], bool)
+    if run.relative and m.get('all_paint'):
+        border = border_lines(base, m['paint'], edit, m['envelope'], line)
+        if border.any():
+            soft = np.maximum(cv.GaussianBlur(border.astype(np.float32), (0, 0), 1.0), border.astype(np.float32))
+            soft[~edit] = 0
+            stack.add('Border lines - the outline runs along them', base, np.uint8(np.clip(soft, 0, 1) * 255))
     stack.add('Keep - source-visible fixtures', base, keep.astype(np.uint8) * 255)
     spot_edit = np.zeros(base.shape[:2], bool)
     spot = run.dir('spotfix')
-    if str(run.options.get('judge', '1')) != '0' and (spot / 'plan.json').exists():
+    if (spot / 'plan.json').exists():
         if load(spot / 'plan.json')['groups']:
             if not run.done('spotfix') or load(spot / 'spotfix.json')['current_sha256'] != sha(source / 'cleared.png'):
                 raise StageError('run spotfix on the current clear before condition')
@@ -803,7 +940,8 @@ def condition(run: Run) -> dict:
             region = view[y + py0:y + py1, x + px0:x + px1]
             region[part] = (region[part] * .4 + np.asarray(colours[kind]) * .6).astype(np.uint8)
     write(folder / 'conditions_overlay.png', view)
-    result = dict(elements=counts, paint_traces_dropped=traces, object_margin_px=margin, features=len(rows), features_restored=sum(r['restored'] for r in rows),
+    result = dict(elements=counts, paint_traces_dropped=traces, shadow_tails_dropped=shadow_tails, object_margin_px=margin, features=len(rows), features_restored=sum(r['restored'] for r in rows),
+                  features_not_on_open_pavement=sum('skipped' in r for r in rows), border_line_px=int(border.sum()),
                   features_present=sum(r['verified'] for r in rows), changed_outside_edit=int((changed & ~(m['edit'] | spot_edit)).sum()),
                   keep_px=int(keep.sum()), layers=stack.layers)
     dump(folder / 'condition.json', result)
