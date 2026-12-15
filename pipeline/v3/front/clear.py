@@ -754,6 +754,41 @@ def pad_to_restore(wide: np.ndarray, part: np.ndarray, edit: np.ndarray, lot: np
     return wide & edit & lot & ~envelope
 
 
+def withdraw(stack, there, saved: np.ndarray) -> None:
+    """Take back the layer just added to ``stack``: its pixels inside ``there`` and its layer file."""
+    layer = stack.layers.pop()
+    stack.frame[there] = saved
+    (stack.dest / layer['path']).unlink(missing_ok=True)
+
+
+def pad_is_stain(row: dict, part: np.ndarray, reach: np.ndarray) -> bool:
+    """A found pad darker than its pavement (``polarity`` below zero) that touches a removed object's
+    shadow reach: the object's stain or shadow tail, like a dark patch there. A light pad is concrete."""
+    return float(row.get('polarity', 1)) < 0 and bool(reach[part].any())
+
+
+def pad_stands_up(base: np.ndarray, m: dict, s: float, box, part: np.ndarray) -> tuple[bool, dict]:
+    """Whether a found pad stands up from the pavement (casts its own shadow) rather than lying flat in it.
+
+    The same flat-or-raised reading the paint rule uses (``masks.raised``), over the open pavement
+    right around the pad: away from removals and paint.
+    """
+    from .masks import pavement_residual, raised
+    if 'stands_up' not in m:
+        open_ground = m['lot'] & ~dilate(m['envelope'], px(8, s, 3)) & ~dilate(m['paint'], px(4, s, 2))
+        d_l, _, t_l, _, _ = pavement_residual(base, open_ground, s)
+        m['stands_up'] = (open_ground, d_l, t_l)
+    open_ground, d_l, t_l = m['stands_up']
+    rim = px(8, s, 3)
+    l, t, r, b = box
+    pad = rim + 2
+    L, T = max(0, l - pad), max(0, t - pad)
+    R, B = min(base.shape[1], r + pad), min(base.shape[0], b + pad)
+    held = np.zeros((B - T, R - L), bool)
+    held[t - T:b - T, l - L:r - L] = part
+    return raised(d_l[T:B, L:R], t_l, held, rim, open_ground[T:B, L:R])
+
+
 def border_lines(base: np.ndarray, paint: np.ndarray, edit: np.ndarray, envelope: np.ndarray, line: float) -> np.ndarray:
     """Painted lines the lot's outline runs along: their pieces inside the edit come back from the photo.
 
@@ -877,6 +912,23 @@ def condition(run: Run) -> dict:
             if busy > FEATURE_BUSY:
                 row.update(present_new=before, verified=False, skipped=f'not on open pavement ({busy:.0%} of its ring is marks or removals)')
                 continue
+        if run.relative and row['type'] == 'concrete_pad' and part.any() and not before['present']:
+            # A "pad" darker than its pavement that reaches into a removed object's shadow reach is that
+            # object's stain or shadow tail (the same reach the condition elements use), not a pad.
+            if m['object_short_px'] and 'tail_reach' not in m:
+                m['tail_reach'] = dilate(m['envelope'], max(margin, round(.5 * m['object_short_px'])))
+            if m['object_short_px'] and pad_is_stain(row, part, m['tail_reach'][cut]):
+                row.update(present_new=before, verified=False,
+                           skipped="dark and inside a removed object's shadow reach: its stain, not a pad")
+                continue
+            # Pads stay because they lie flat in the pavement. A "pad" that stands up casts its own
+            # shadow (a cart corral's roof seen from above): it is a structure, not a pad, and the
+            # clear's decision on it holds.
+            up, measures = pad_stands_up(base, m, s, box, part)
+            if up:
+                row.update(present_new=before, verified=False, raised=measures,
+                           skipped='stands up (casts its own shadow): a structure, not a flat pad')
+                continue
         if part.any() and (whole or not before['present']):
             wide, held, at, there = part, part, (l, t), cut
             if run.relative:    # a missing pad comes back with an apron half its own length, where the pavement is open
@@ -896,7 +948,9 @@ def condition(run: Run) -> dict:
                 apron = dilate(held, reach)
                 wide = held | (apron & m['lot'][there] & ~m['envelope'][there] & ~m['paint'][there] & ~lighter_px[there])
                 if row['type'] == 'concrete_pad':
-                    trimmed = pad_to_restore(wide, held, edit[there], m['lot'][there], m['envelope'][there])
+                    # The pad comes back alone: the pavement around it may still carry the lot's old paint
+                    # (a hatch round the pad), which the paint rule wipes.
+                    trimmed = pad_to_restore(held, held, edit[there], m['lot'][there], m['envelope'][there])
                     wide = wide if trimmed is None else trimmed
             pasted = paste(base[there], stack.frame[there], wide, m['lot'][there], m['envelope'][there], m['paint'][there],
                            pad=row['type'] == 'concrete_pad')
@@ -909,8 +963,15 @@ def condition(run: Run) -> dict:
                     alpha = np.minimum(alpha, np.uint8(soft * 255))
                 if str(run.options.get('judge', '1')) != '0':
                     alpha = np.where(edit[there], alpha, 0).astype(np.uint8)
+                saved = stack.frame[there].copy()
                 stack.add(f"{row['id']} {row['type']}", rgb, alpha, origin=at)
                 row.update(restored=True, gain=gain)
+                after = presence(base[cut], stack.frame[cut], part, ring)
+                if run.relative and after['correlation'] is not None and not after['present']:
+                    # A restore has to restore: a paste after which the feature measurably still is not there (a
+                    # "fixture" found inside a stain, a cover the paste could not match) only adds a pasted block.
+                    withdraw(stack, there, saved)
+                    row.update(restored=False, gain=None, withdrawn=f"the paste did not bring it back ({after})")
         row['present_new'] = presence(base[cut], stack.frame[cut], part, ring)
         # No hand review: a proposal counts as a feature when the source shows it and the result keeps it.
         row['verified'] = bool(part.any() and row['present_new']['present'])
@@ -941,7 +1002,10 @@ def condition(run: Run) -> dict:
             region[part] = (region[part] * .4 + np.asarray(colours[kind]) * .6).astype(np.uint8)
     write(folder / 'conditions_overlay.png', view)
     result = dict(elements=counts, paint_traces_dropped=traces, shadow_tails_dropped=shadow_tails, object_margin_px=margin, features=len(rows), features_restored=sum(r['restored'] for r in rows),
-                  features_not_on_open_pavement=sum('skipped' in r for r in rows), border_line_px=int(border.sum()),
+                  features_not_on_open_pavement=sum(r.get('skipped', '').startswith('not on open') for r in rows),
+                  pads_standing_up=sum(r.get('skipped', '').startswith('stands up') for r in rows),
+                  pads_that_are_stains=sum(r.get('skipped', '').startswith('dark and inside') for r in rows),
+                  features_withdrawn=sum('withdrawn' in r for r in rows), border_line_px=int(border.sum()),
                   features_present=sum(r['verified'] for r in rows), changed_outside_edit=int((changed & ~(m['edit'] | spot_edit)).sum()),
                   keep_px=int(keep.sum()), layers=stack.layers)
     dump(folder / 'condition.json', result)

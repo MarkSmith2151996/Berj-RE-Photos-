@@ -11,7 +11,7 @@ import numpy as np
 
 from ...finish_v2 import original_sky
 from ..slab.spotfix import leftover_measures
-from .clear import border_lines, pad_to_restore, ring_busy
+from .clear import border_lines, pad_is_stain, pad_stands_up, pad_to_restore, ring_busy, withdraw
 from .masks import flat_strokes, foreign_uprights, post, raised, standing_cores, upright
 
 
@@ -263,6 +263,47 @@ class ConditionRuleTests(unittest.TestCase):
         self.assertEqual(ring_busy(part, busy), 0.0)
         busy[:, :63] = True                                  # rails and marks on one side of it
         self.assertGreater(ring_busy(part, busy), .3)
+
+    def test_pad_with_its_own_shadow_stands_up(self):
+        rng = np.random.default_rng(3)
+        base = np.clip(rng.normal(90, 8, (240, 400, 3)), 0, 255).astype(np.uint8)
+        lot = np.ones((240, 400), bool)
+        m = dict(lot=lot, envelope=np.zeros_like(lot), paint=np.zeros_like(lot))
+        part = np.zeros_like(lot)
+        part[100:130, 150:230] = True
+        base[part] = 130                                     # a light flat pad: no shadow round it
+        up, measures = pad_stands_up(base, m, 1.0, (140, 90, 240, 140), part[90:140, 140:240])
+        self.assertFalse(up, measures)
+        base[130:140, 150:236] = 30                          # the same light roof casting its shadow below
+        m.pop('stands_up')
+        up, measures = pad_stands_up(base, m, 1.0, (140, 90, 240, 140), part[90:140, 140:240])
+        self.assertTrue(up, measures)
+
+    def test_dark_pad_in_a_removed_cars_reach_is_its_stain(self):
+        part = np.zeros_like(self.edit)
+        part[60:80, 60:120] = True
+        reach = np.zeros_like(self.edit)
+        reach[70:120, 100:200] = True                        # a removed car's shadow reach overlaps it
+        self.assertTrue(pad_is_stain(dict(polarity=-1), part, reach))
+        self.assertFalse(pad_is_stain(dict(polarity=1), part, reach))      # a light pad is concrete
+        self.assertFalse(pad_is_stain(dict(polarity=-1), part, np.zeros_like(reach)))
+
+    def test_withdrawn_paste_leaves_the_frame_and_layers_as_before(self):
+        import tempfile
+        from pathlib import Path
+        from ..cleanslate.concrete import Stack
+        with tempfile.TemporaryDirectory() as folder:
+            stack = Stack(Path(folder), self.base)
+            stack.add('First', self.base, np.full((self.h, self.w), 255, np.uint8))
+            before = stack.frame.copy()
+            there = np.s_[10:60, 20:90]
+            saved = stack.frame[there].copy()
+            stack.add('Feature', np.full((50, 70, 3), 200, np.uint8), np.full((50, 70), 255, np.uint8), origin=(20, 10))
+            self.assertFalse(np.array_equal(stack.frame, before))
+            withdraw(stack, there, saved)
+            self.assertTrue(np.array_equal(stack.frame, before))
+            self.assertEqual([l['name'] for l in stack.layers], ['First'])
+            self.assertEqual(len(list((Path(folder) / 'layers').iterdir())), 1)
 
 
 if __name__ == '__main__':

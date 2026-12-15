@@ -102,7 +102,10 @@ def daylight(run: Run, prompt: str | None = None, reference: Path = SKY_REFERENC
     # grade_strength 0: the reference supplies the sky only, never a colour target.
     # Branches, wires and spire tips against the sky come from the original, not the generation's soft copy.
     result = finish(run.source, registered, reference, run.base, grade_strength=0.0,
-                    radius=radius, sky_sigma=sky_sigma, sky_structure=not run.flag('legacy_sky'))
+                    radius=radius, sky_sigma=sky_sigma, sky_structure=not run.flag('legacy_sky'),
+                    # RE-082 Fix 3 (the sky decided from the original photo) is an option, not the default: after two
+                    # rework passes it still left sign halos and treeline rims on photos it was not tuned on.
+                    sky_from=str(run.options.get('sky_from', 'generation')))
     original, candidate = image(run.source), image(run.base)
     measured = quality(original, candidate, grid_regions(original.shape))
     report = dict(prompt=prompt, recipe=name, sky_reference=str(reference), colour_push=0.0, generated_size=generated,
