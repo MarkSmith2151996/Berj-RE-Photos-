@@ -187,3 +187,120 @@ class JoinTest(TestCase):
         _,ledger,_ = merge(drone,aerial,{},Ground(),replace(self.s,max_angle_deg=3.))
         row = next(r for r in ledger if r['id']=='a')
         self.assertTrue(row['actions'][0].startswith('old rule: fitted angle 4.0 deg'))
+
+
+def stub_log(group, dx=0., zone=False):
+    """A magnet log entry as align() writes it, for a group left on (or moved by) its RE-080 pose."""
+    return {group: dict(zone=zone, whole_zone=False, moved=bool(dx),
+                        applied=dict(dx_ft=dx, dy_ft=0., rotation_deg=0., stretch=0.))}
+
+
+def heading_deg(path):
+    v = np.asarray(path[-1])-np.asarray(path[0])
+    return float(np.degrees(np.arctan2(v[1], v[0])) % 180)
+
+
+class RowFollowTest(TestCase):
+    """A row of five parallel stall lines 9 ft apart (x = 0..36, y 0..18), one group."""
+    s = Settings()
+    xs = (0., 9., 18., 27., 36.)
+
+    def row(self):
+        return [line(f'r{i}','stall_line',[(x,0.),(x,18.)],group='row') for i,x in enumerate(self.xs)]
+
+    def piece(self, x, turn=0., shift=0., about=(18., 9.), span=(5., 13.)):
+        """The drone's view of part of line x: the row turned by `turn` deg about `about`, then shifted in x."""
+        a = np.radians(turn)
+        rot = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+        p = (np.array([(x,span[0]),(x,span[1])])-about)@rot.T+about+[shift,0.]
+        return p
+
+    def drone(self, *pieces):
+        return [line(f'd{i}','stall_line',p,'drone') for i,p in enumerate(pieces)]
+
+    def lines_by_source(self, result):
+        out = {}
+        for m in result:
+            for x in m['sources']:
+                if x['layer']=='aerial':
+                    out[x['id']] = np.asarray(m['ground_ft'])
+        return out
+
+    def test_two_agreeing_lines_turn_the_whole_row(self):
+        drone = self.drone(self.piece(9.,4.,.3), self.piece(27.,4.,.3))
+        log = stub_log('row')
+        result,ledger,_ = merge(drone,self.row(),log,Ground(),self.s)
+        r = log['row']['row_follow']
+        self.assertEqual(r['action'],'row moved')
+        self.assertAlmostEqual(r['applied']['rotation_deg'],4.,places=6)
+        drawn = self.lines_by_source(result)
+        self.assertEqual(set(drawn),{f'r{i}' for i in range(5)})
+        angles = [heading_deg(p) for p in drawn.values()]
+        self.assertLess(max(angles)-min(angles),1e-6)                       # all five stay parallel
+        self.assertAlmostEqual(angles[0],94.,places=6)                       # and turned with the drone
+        n = np.array([np.cos(np.radians(4.)),np.sin(np.radians(4.))])
+        offsets = sorted(float(p[0]@n) for p in drawn.values())
+        np.testing.assert_allclose(np.diff(offsets),9.,atol=1e-6)            # spacing kept
+        tags = {k:m['tag'] for m in result for k in [x['id'] for x in m['sources'] if x['layer']=='aerial']}
+        self.assertEqual(tags['r1'],'both'); self.assertEqual(tags['r0'],'aerial-only')
+        self.assertTrue(any(x.startswith('row moved with its group row') for row in ledger if row['id']=='r0'
+                            for x in row['actions']))
+        self.assertTrue(all('row_move' in m for m in result))
+
+    def test_one_seen_line_shifts_the_row_without_turning(self):
+        drone = self.drone(self.piece(18.,4.,.8,about=(18.,9.)))          # one line, seen 0.8 ft east and turned 4 deg
+        log = stub_log('row')
+        result,ledger,_ = merge(drone,self.row(),log,Ground(),self.s)
+        r = log['row']['row_follow']
+        self.assertEqual(r['action'],'row shifted')
+        self.assertEqual(r['applied']['rotation_deg'],0.)
+        self.assertAlmostEqual(r['applied']['dx_ft'],.8,places=6)
+        self.assertAlmostEqual(r['applied']['dy_ft'],0.,places=6)            # no slide along the lines
+        drawn = self.lines_by_source(result)
+        for i,x in enumerate(self.xs):
+            np.testing.assert_allclose(drawn[f'r{i}'][:,0],x+.8,atol=1e-6)   # every line, seen or not, parallel
+        seen = next(row for row in ledger if row['id']=='r2')
+        self.assertTrue(seen['merge_rule'][0]['fits'][0]['row_pose'])        # 4 deg is past fine_tune_deg
+
+    def test_disagreeing_lines_leave_the_row_unchanged(self):
+        drone = self.drone(self.piece(9.,4.,about=(9.,9.)), self.piece(27.,-4.,about=(27.,9.)))
+        log = stub_log('row')
+        result,_,_ = merge(drone,self.row(),log,Ground(),self.s)
+        r = log['row']['row_follow']
+        self.assertEqual(r['action'],'unchanged')
+        self.assertTrue(r['reason'].startswith('seen lines disagree'))
+        old,_,_ = merge(drone,self.row(),stub_log('row'),Ground(),replace(self.s,row_follow=False))
+        self.assertEqual(result,old)                                         # the join draws it as in RE-085
+
+    def test_move_past_the_max_is_refused(self):
+        drone = self.drone(self.piece(9.,0.,.6), self.piece(27.,0.,.6))
+        log = stub_log('row',dx=7.8)                                         # the RE-080 pose already moved 7.8 ft
+        merge(drone,self.row(),log,Ground(),self.s)
+        r = log['row']['row_follow']
+        self.assertEqual(r['action'],'unchanged')
+        self.assertTrue(r['reason'].startswith('move past the max: 8.40 ft'))
+        log = stub_log('row',dx=7.8)
+        merge(drone,self.row(),log,Ground(),replace(self.s,row_follow_max_ft=9.))
+        self.assertEqual(log['row']['row_follow']['action'],'row moved')
+
+    def test_paint_losing_move_is_refused(self):
+        drone = self.drone(self.piece(9.,0.,.6), self.piece(27.,0.,.6))
+        on_aerial = lambda p: np.abs((p[...,0]+4.5)%9-4.5)<.15                # paint on the aerial positions only
+        log = stub_log('row')
+        merge(drone,self.row(),log,Ground(paint=on_aerial),self.s)
+        r = log['row']['row_follow']
+        self.assertEqual(r['action'],'refused by paint')
+        self.assertGreater(r['paint_before']-r['paint_after'],self.s.paint_loss)
+
+    def test_row_follow_off_is_the_re085_join(self):
+        drone = self.drone(self.piece(9.,4.,.3), self.piece(27.,4.,.3))
+        log = stub_log('row')
+        result,ledger,_ = merge(drone,self.row(),log,Ground(),replace(self.s,row_follow=False))
+        self.assertNotIn('row_follow',log['row'])
+        self.assertFalse(any('row_move' in m for m in result))
+        self.assertFalse(any(x.startswith('row ') for row in ledger for x in row['actions']))
+        drawn = self.lines_by_source(result)
+        self.assertAlmostEqual(heading_deg(drawn['r1']),94.,places=6)       # seen lines on their own drone fits
+        self.assertAlmostEqual(heading_deg(drawn['r0']),90.,places=6)       # unseen lines left on the aerial: the fan
+        for k in ('r1','r3'):
+            self.assertTrue(any(x.startswith('joined') for row in ledger if row['id']==k for x in row['actions']))

@@ -14,6 +14,7 @@ from .align import Settings, align, hold_samples, hold_summary
 from .evidence import PaintMap
 from .io import frame_select, insert_coarse, read_lines, retraces
 from .merge import merge
+from .rows import MOVES, apply as row_apply
 
 
 def camera(path):
@@ -67,7 +68,11 @@ def run(a):
     aerial, a_out = frame_select(aerial,ground,a.frame,s)
     moved, log, hold = align(drone,aerial,evidence,s)
     held = list(hold_samples(drone,aerial,moved,hold,s))
-    result, ledger, trimmed = merge(drone,moved,log,evidence,s)
+    result, ledger, trimmed = merge(drone,moved,log,evidence,s,hold)
+    rows = [dict(group=g,**e['row_follow']) for g,e in log.items() if 'row_follow' in e]
+    if any(r['action'] in MOVES for r in rows):
+        # The held-out check measures the final pose: the RE-080 pose plus any row-follow move.
+        held = list(hold_samples(drone,aerial,row_apply(moved,log),hold,s))
     ledger.extend(dict(id=m.id,source=m.source,actions=[why],outputs=[]) for seq, why in
                   [(d_out+a_out,'outside requested frame'),(coarse_out,'inside detailed aerial coverage')] for m in seq)
     for m in result:
@@ -75,7 +80,7 @@ def run(a):
     counts = dict(Counter(m['tag'] for m in result))
     a.out.mkdir(parents=True,exist_ok=True)
     put(a.out/'result.json',dict(frame_photo_px=a.frame,marks=result,counts=counts))
-    put(a.out/'ledger.json',dict(inputs=ledger))
+    put(a.out/'ledger.json',dict(inputs=ledger,**({'rows':rows} if rows else {})))
     put(a.out/'magnet_log.json',dict(settings=asdict(s),groups=log,held_out_ids=sorted(hold),
                                     held_out=hold_summary(held,s),input_counts=dict(drone=len(drone),aerial=len(aerial),
                                             selected_coarse=sum(m.source=='coarse' for m in aerial))))

@@ -46,6 +46,19 @@ class Settings:
     max_angle_deg: float = 10.
     straight_tol_ft: float = .25
     link_gap_ft: float = 3.
+    # Row follow (RE-086, rows.py). Before the join draws, a group whose lines the drone sees moves as one piece:
+    # two or more seen lines that agree (each within row_agree_ft and row_agree_deg of its own drone fit after the
+    # move) give one shift and turn, up to row_follow_max_ft and max_angle_deg from the aerial, with stretch along the
+    # row only when the seen lines span at least row_stretch_spread of the row; one seen line gives a shift only, within
+    # the RE-080 cap. A joined line in a moved row keeps its own fit only within fine_tune_ft and fine_tune_deg of the
+    # row pose. row_follow False is the RE-085 behaviour.
+    row_follow: bool = True
+    row_agree_ft: float = .5
+    row_agree_deg: float = 2.
+    row_follow_max_ft: float = 8.
+    row_stretch_spread: float = .5
+    fine_tune_ft: float = .25
+    fine_tune_deg: float = 2.
     clear_no_paint: float = .15
     low_pavement: float = .2
     clear_pavement: float = .7

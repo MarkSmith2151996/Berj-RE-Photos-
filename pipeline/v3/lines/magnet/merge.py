@@ -7,6 +7,7 @@ from scipy.spatial import cKDTree
 from shapely import LineString, get_parts, polygonize, snap, unary_union
 
 from .align import Line, dens, groups, trees
+from .rows import MOVES, decide, fine_tune, place as row_place
 
 
 def length(p):
@@ -155,12 +156,11 @@ def per_piece_ft(d, caches):
     return length(d.pts)/len(caches[d][0])
 
 
-def place(a, segments, which, caches, s):
-    """One aerial line drawn once on its drone pieces: each straight segment with a drone piece of at least
-    min_piece_ft on it follows the pieces' length-weighted fit; segments the drone does not see keep the aerial
-    position; consecutive segments share their corner; the ends reach the furthest end of either source.
-    Returns (path, receipt, '') or (None, receipt, reason)."""
-    lines, seen, receipt = [], {}, []
+def segment_fits(a, segments, which, caches, s):
+    """The join's evidence for one aerial line: for each straight segment carrying a drone piece of at least
+    min_piece_ft, the length-weighted fit of its pieces (fit_check). Returns ([(k, chunks, line)], receipt, '') or
+    (fits so far, receipt, reason) when a fit is refused or no segment is seen."""
+    fits, receipt = [], []
     for k,(i,j) in enumerate(segments):
         chord = unit(a.pts[j]-a.pts[i])
         chunks = [(caches[d][0][w==k],per_piece_ft(d,caches)) for d,w in which.items() if (w==k).any()]
@@ -169,13 +169,29 @@ def place(a, segments, which, caches, s):
             line, stats, why = fit_check(chunks,[chord],s)
             receipt.append(dict(segment=k,drone_ft=round(sum(len(p)*ft for p,ft in chunks),2),**stats))
             if why:
-                return None, receipt, f'segment {k}: {why}' if len(segments) > 1 else why
-            lines.append(line)
-            seen[k] = np.vstack([p for p,_ in chunks])
-        else:
-            lines.append((a.pts[i],chord))
-    if not seen:
-        return None, receipt, f'no straight segment has a drone piece of at least min_piece_ft ({s.min_piece_ft} ft)'
+                return fits, receipt, f'segment {k}: {why}' if len(segments) > 1 else why
+            fits.append((k,chunks,line))
+    if not fits:
+        return fits, receipt, f'no straight segment has a drone piece of at least min_piece_ft ({s.min_piece_ft} ft)'
+    return fits, receipt, ''
+
+
+def place(a, segments, which, caches, s, anchored=False):
+    """One aerial line drawn once on its drone pieces: each straight segment with a drone piece of at least
+    min_piece_ft on it follows the pieces' length-weighted fit; segments the drone does not see keep the aerial
+    position; consecutive segments share their corner; the ends reach the furthest end of either source.
+    In a row moved by row follow (`anchored`), a seen segment keeps its fit only within fine_tune_ft/fine_tune_deg
+    of the row pose, and is otherwise drawn on the row pose. Returns (path, receipt, '') or (None, receipt, reason)."""
+    fits, receipt, why = segment_fits(a,segments,which,caches,s)
+    if why:
+        return None, receipt, why
+    lines, seen = [(a.pts[i],unit(a.pts[j]-a.pts[i])) for i,j in segments], {}
+    for n,(k,chunks,line) in enumerate(fits):
+        seen[k] = np.vstack([p for p,_ in chunks])
+        if anchored:
+            line, tune, kept = fine_tune(line,lines[k],[seen[k]],s)
+            receipt[n].update(row_pose=kept,fine_tune=tune)
+        lines[k] = line
     def end(k, vertex, pick):
         c, u = lines[k]
         t = [(vertex-c)@u, *(((seen[k]-c)@u).tolist() if k in seen else [])]
@@ -205,7 +221,8 @@ def straight_extent(c, u, points):
 FILL_NOTES = ('uncovered stretches offered as fill', 'covered by drone or below minimum fill length')
 
 
-def link_and_fold(joins, plain, kept, extensions, partners, caches, evidence, ledger, key, note, linked_away, s):
+def link_and_fold(joins, plain, kept, extensions, partners, caches, evidence, ledger, key, note, linked_away, s,
+                  anchors=frozenset()):
     """Join rule, after every aerial line is placed. (1) Aerial breaks: a straight joined line and a collinear same-kind
     straight line (joined, or aerial with no same-line drone piece) within link_gap_ft become one line, unless the
     break is clear pavement without paint in the photo; stripes clipped from one outline stay apart. (2) Fragments:
@@ -224,6 +241,15 @@ def link_and_fold(joins, plain, kept, extensions, partners, caches, evidence, le
 
     def chords(members):
         return [unit(m.pts[-1]-m.pts[0]) for m in members]
+
+    def held(line, members, chunks, stats):
+        # A line in a moved row keeps a refit only within the fine-tune limits of its row pose.
+        ref = next((m for m in members if m in anchors),None)
+        if ref is None:
+            return line
+        line, tune, kept_on_row = fine_tune(line,(ref.pts[0],unit(ref.pts[-1]-ref.pts[0])),[p for p,_ in chunks],s)
+        stats.update(row_pose=kept_on_row,fine_tune=tune)
+        return line
 
     nodes = [('joined',J,J['path'],J['members']) for J in joins if J['straight']]
     nodes += [('plain',a,a.pts,[a]) for a,_ in plain if len(straight_segments(a.pts,s.straight_tol_ft))==1]
@@ -273,7 +299,7 @@ def link_and_fold(joins, plain, kept, extensions, partners, caches, evidence, le
             for m in members:
                 note(m,f'not linked across the aerial break: {why}')
             continue
-        c,u = line
+        c,u = held(line,members,chunks,stats)
         for J in Js:
             joins.remove(J)
         joins.append(dict(members=members,pieces=[d for J in Js for d in J['pieces']],straight=True,chunks=chunks,
@@ -307,14 +333,75 @@ def link_and_fold(joins, plain, kept, extensions, partners, caches, evidence, le
         if why:
             note(f,f'runs along joined line {J["members"][0].id} but not folded in: {why}')
             continue
-        c,u = line
+        c,u = held(line,J['members'],chunks,stats)
         J.update(chunks=chunks,path=straight_extent(c,u,[*(m.pts for m in J['members']),*(p for p,_ in chunks)]))
         J['pieces'].append(f)
         J['fits'].append(dict(folded=f.id,**stats))
         extensions[f] = None
 
 
-def merge(drone, aerial, log, evidence, s):
+def follow_rows(aerial, remaining, assembled, recorded, kd, caches, parents, key, note, log, evidence, hold, s):
+    """Row follow (RE-086, rows.py), between the drone bookkeeping and the join. Evidence per aerial line is the
+    join's own: its same-line drone pieces from the fit pool (held-out strokes excluded, pieces already taken by an
+    earlier line excluded, in the join's order) and segment_fits. Each logged group gets one action in
+    log[group]['row_follow']; lines of a moved group are replaced by their moved copies and returned as anchors."""
+    items, taken = defaultdict(list), set()
+    for a in remaining:
+        if a.glyph or a.kind not in kd:
+            continue
+        _, good = same_line(a,kd,recorded,caches,s)
+        free = [d for d in good if d not in taken and key(d).split(':',1)[1] not in hold]
+        if not free:
+            continue
+        segments = straight_segments(a.pts,s.straight_tol_ft)
+        fits, _, why = segment_fits(a,segments,assign(a,segments,free,caches,s),caches,s)
+        if why:
+            continue
+        taken.update(free)
+        for k,chunks,(c,u) in fits:
+            i,j = segments[k]
+            t = (np.vstack([p for p,_ in chunks])-c)@u
+            items[a.group].append(dict(line=key(a).split(':',1)[1],p0=a.pts[i],p1=a.pts[j],u=u,
+                                       ends=c+np.outer([t.min(),t.max()],u),weight=sum(len(p)*ft for p,ft in chunks)))
+    members = groups([m for m in aerial if not m.glyph])
+    for g,entry in log.items():
+        if entry.get('whole_zone'):
+            entry['row_follow'] = dict(action='unchanged',reason='whole snapped zone: drawn whole at its RE-080 pose, '
+                                                                 'not on the join path')
+            continue
+        entry['row_follow'] = decide(members[g],items.get(g,[]),entry['applied'],entry['zone'],evidence,s)
+    moved = {}
+    for m in remaining:
+        r = log.get(m.group,{}).get('row_follow')
+        if m.glyph or r is None or r['action'] not in MOVES:
+            continue
+        moved[m] = row_place(m,r)
+        if m in parents:
+            parents[moved[m]] = parents[m]
+        caches[moved[m]] = samples(moved[m],s)
+        note(m,f"{r['action']} with its group {m.group}: shift {r['shift_ft']:.2f} ft, turn {r['turn_deg']:.2f} deg")
+    return [moved.get(m,m) for m in remaining], [moved.get(m,m) for m in assembled], set(moved.values())
+
+
+def same_line(a, kd, recorded, caches, s):
+    """The join's same-line test: (coverage of aerial line a by same-kind drone samples, the drone pieces that run along
+    a for at least drone_overlap of their own length)."""
+    p,t = caches[a]
+    index,angles,owns = kd[a.kind]
+    dist,j = index.query(p)
+    cov = (dist<s.same_ft)&direction_match(t,angles[j],s)
+    candidates = [recorded[a.kind][i] for i in sorted(set(owns[j[cov]]))]
+    a_tree = cKDTree(p)
+    good = []
+    for d in candidates:
+        q, angle = caches[d]
+        dd, ii = a_tree.query(q)
+        if ((dd<s.same_ft)&direction_match(angle,t[ii],s)).mean()>=s.drone_overlap:
+            good.append(d)
+    return cov, good
+
+
+def merge(drone, aerial, log, evidence, s, hold=frozenset()):
     ledger = {f'{side}:{m.id}': dict(id=m.id, source=m.source, actions=[], outputs=[])
               for side, layer in [('drone',drone),('aerial',aerial)] for m in layer}
     outputs, fills, extensions, partners, parents = [], [], {}, defaultdict(list), {}
@@ -336,8 +423,11 @@ def merge(drone, aerial, log, evidence, s):
         for row in rows:
             ledger[row]['outputs'].append(result_id)
         group_ids = list(dict.fromkeys(m.group for m in sources if m.source not in ('drone','native-strip')))
+        moves = {g:log[g]['row_follow']['applied'] for g in group_ids
+                 if log.get(g,{}).get('row_follow',{}).get('action') in MOVES}
         outputs.append(dict(id=result_id, kind=owner.kind, group=group_ids[0] if group_ids else owner.group,
-                            group_move={g:log[g]['applied'] for g in group_ids if g in log}, tag=tag,
+                            group_move={g:log[g]['applied'] for g in group_ids if g in log}, **({'row_move':moves} if moves else {}),
+                            tag=tag,
                             sources=[dict(id=ledger[r]['id'], layer=r.split(':',1)[0], source=ledger[r]['source']) for r in rows],
                             ground_ft=path.tolist()))
 
@@ -399,6 +489,10 @@ def merge(drone, aerial, log, evidence, s):
             prev.append(d)
         kept.append(d)
     kd = {k:indexed(v,caches) for k,v in recorded.items() if v}
+    anchors = set()
+    if join and s.row_follow:
+        remaining, assembled, anchors = follow_rows(aerial,remaining,assembled,recorded,kd,caches,parents,key,note,
+                                                    log,evidence,hold,s)
     for a in remaining:
         if a.glyph or a.kind not in kd:
             if join:
@@ -406,17 +500,7 @@ def merge(drone, aerial, log, evidence, s):
             fills.append((a,a.pts))
             continue
         p,t = caches[a]
-        index,angles,owns = kd[a.kind]
-        dist,j = index.query(p)
-        cov = (dist<s.same_ft)&direction_match(t,angles[j],s)
-        candidates = [recorded[a.kind][i] for i in sorted(set(owns[j[cov]]))]
-        a_tree = cKDTree(p)
-        good = []
-        for d in candidates:
-            q, angle = caches[d]
-            dd, ii = a_tree.query(q)
-            if ((dd<s.same_ft)&direction_match(angle,t[ii],s)).mean()>=s.drone_overlap:
-                good.append(d)
+        cov, good = same_line(a,kd,recorded,caches,s)
         for d in good:
             partners[d].append(a)
         if join:
@@ -425,7 +509,7 @@ def merge(drone, aerial, log, evidence, s):
             if free:
                 segments = straight_segments(a.pts,s.straight_tol_ft)
                 which = assign(a,segments,free,caches,s)
-                path, receipt, why = place(a,segments,which,caches,s)
+                path, receipt, why = place(a,segments,which,caches,s,a in anchors)
             else:
                 why = 'its drone pieces are already drawn with another line' if good else 'no same-line drone piece'
             if path is not None:
@@ -458,7 +542,7 @@ def merge(drone, aerial, log, evidence, s):
         fills.extend((a,q) for q in fill)
         note(a,'uncovered stretches offered as fill' if fill else 'covered by drone or below minimum fill length')
     if join:
-        link_and_fold(joins,plain,kept,extensions,partners,caches,evidence,ledger,key,note,linked_away,s)
+        link_and_fold(joins,plain,kept,extensions,partners,caches,evidence,ledger,key,note,linked_away,s,anchors)
         for J in joins:
             names = ', '.join(m.id for m in J['members'])
             owner = max(J['pieces'],key=lambda m:length(m.pts))
