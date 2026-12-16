@@ -8,6 +8,7 @@
   zones     wedges, zones, aisles and symbols rebuilt from points on the real paint
   lengths   stall-line lengths walked out on the top-down drone view
   review    region crops (original boosted / top-down drone / result) for the independent reviewer
+  magnet    a magnet result.json -> ground-foot marks, coloured from the photo (one colour per row)
 """
 import argparse
 import json
@@ -18,7 +19,7 @@ import numpy as np
 
 
 MODULES = {'topdown': 'topdown', 'objects': 'standing', 'slabfix': 'slabfix', 'zones': 'zones',
-           'lengths': 'lengths', 'ada': 'ada', 'arrows': 'arrows', 'review': 'review'}
+           'lengths': 'lengths', 'ada': 'ada', 'arrows': 'arrows', 'review': 'review', 'magnet': 'magnet'}
 
 
 def main(argv=None):

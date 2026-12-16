@@ -46,6 +46,11 @@ class Settings:
     max_angle_deg: float = 10.
     straight_tol_ft: float = .25
     link_gap_ft: float = 3.
+    # Join angle (RE-087). 'row': a joined line whose group has row-mates keeps its group's pose angle (the RE-080 pose,
+    # or the RE-086 row pose where the row moved); its drone pieces set only its offset across the line, from a
+    # length-weighted fit at that fixed angle. A line alone in its group keeps the drone fit's angle. 'drone': every
+    # joined line on its drone fit's angle, the RE-085/RE-086 behaviour.
+    join_angle: str = 'row'
     # Row follow (RE-086, rows.py). Before the join draws, a group whose lines the drone sees moves as one piece:
     # two or more seen lines that agree (each within row_agree_ft and row_agree_deg of its own drone fit after the
     # move) give one shift and turn, up to row_follow_max_ft and max_angle_deg from the aerial, with stretch along the

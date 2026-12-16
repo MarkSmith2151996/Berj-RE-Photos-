@@ -1,5 +1,5 @@
 """Retain aligned zones as units and account for every input stroke."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import replace
 
 import numpy as np
@@ -139,6 +139,35 @@ def fit_check(chunks, chords, s):
     return (c, u), dict(spread_ft=round(spread,3), angle_deg=round(angle,2)), why
 
 
+def at_angle(chunks, v, p0):
+    """Join angle 'row' (RE-087): the straight line at the fixed direction `v` through the drone samples' length-
+    weighted centroid, which is the length-weighted least-squares offset across the line at that angle. `p0` is a point
+    on the line's posed aerial segment, to report the offset. Returns ((c, v), receipt stats)."""
+    q = np.vstack([p for p,_ in chunks])
+    w = np.concatenate([np.full(len(p),ft) for p,ft in chunks])
+    c = (q*w[:,None]).sum(0)/w.sum()
+    n = np.array([-v[1],v[0]])
+    return (c,v), dict(join_angle='row',row_offset_ft=round(float((c-p0)@n),3),
+                       row_spread_ft=round(spread_about(q,c,v),3))
+
+
+def row_direction(members, mates):
+    """The row angle of a joined line made of aerial `members` (RE-087): the length-weighted mean chord direction of
+    the members whose group has row-mates, oriented along the first member's chord; None when every member is alone in
+    its group (that line keeps its drone angle)."""
+    rowed = [m for m in members if mates.get(m.group,0) >= 2]
+    if not rowed:
+        return None
+    own = np.zeros((2,2))
+    for m in rowed:
+        v = m.pts[-1]-m.pts[0]
+        size = np.linalg.norm(v)
+        if size > 0:
+            own += size*np.outer(v/size,v/size)
+    u = np.linalg.eigh(own)[1][:,-1]
+    return -u if u@(members[0].pts[-1]-members[0].pts[0]) < 0 else u
+
+
 def corner(first, second, vertex, s):
     """Shared vertex of two consecutive segment lines: their intersection when it lies within twice same_ft of the
     aerial corner; otherwise the midpoint of the corner's projections onto both lines."""
@@ -176,10 +205,12 @@ def segment_fits(a, segments, which, caches, s):
     return fits, receipt, ''
 
 
-def place(a, segments, which, caches, s, anchored=False):
+def place(a, segments, which, caches, s, anchored=False, fixed=False):
     """One aerial line drawn once on its drone pieces: each straight segment with a drone piece of at least
     min_piece_ft on it follows the pieces' length-weighted fit; segments the drone does not see keep the aerial
     position; consecutive segments share their corner; the ends reach the furthest end of either source.
+    With `fixed` (join_angle 'row' and the line has row-mates, RE-087) a seen segment keeps its posed aerial direction
+    and the pieces set only its offset (at_angle); the fit refusals are unchanged.
     In a row moved by row follow (`anchored`), a seen segment keeps its fit only within fine_tune_ft/fine_tune_deg
     of the row pose, and is otherwise drawn on the row pose. Returns (path, receipt, '') or (None, receipt, reason)."""
     fits, receipt, why = segment_fits(a,segments,which,caches,s)
@@ -188,6 +219,9 @@ def place(a, segments, which, caches, s, anchored=False):
     lines, seen = [(a.pts[i],unit(a.pts[j]-a.pts[i])) for i,j in segments], {}
     for n,(k,chunks,line) in enumerate(fits):
         seen[k] = np.vstack([p for p,_ in chunks])
+        if fixed:
+            line, stats = at_angle(chunks,lines[k][1],lines[k][0])
+            receipt[n].update(stats)
         if anchored:
             line, tune, kept = fine_tune(line,lines[k],[seen[k]],s)
             receipt[n].update(row_pose=kept,fine_tune=tune)
@@ -222,12 +256,14 @@ FILL_NOTES = ('uncovered stretches offered as fill', 'covered by drone or below 
 
 
 def link_and_fold(joins, plain, kept, extensions, partners, caches, evidence, ledger, key, note, linked_away, s,
-                  anchors=frozenset()):
+                  anchors=frozenset(), direction=None):
     """Join rule, after every aerial line is placed. (1) Aerial breaks: a straight joined line and a collinear same-kind
     straight line (joined, or aerial with no same-line drone piece) within link_gap_ft become one line, unless the
     break is clear pavement without paint in the photo; stripes clipped from one outline stay apart. (2) Fragments:
     a drone piece with no aerial partner that runs along a straight joined line (same-line test against the joined
-    position) is folded into it when the refit still passes. A refused link or fold is logged and changes nothing."""
+    position) is folded into it when the refit still passes. A refused link or fold is logged and changes nothing.
+    With `direction` (join_angle 'row', RE-087), a refit that passes is redrawn at its members' row angle
+    (row_direction), the pieces setting only the offset; members all alone in their groups keep the drone angle."""
     def clear(p0, p1):
         # Inside the break only: its two ends lie on the lines' own paint.
         inside = dens(np.array([p0,p1]),s.tree_step_ft)[1:-1]
@@ -243,6 +279,11 @@ def link_and_fold(joins, plain, kept, extensions, partners, caches, evidence, le
         return [unit(m.pts[-1]-m.pts[0]) for m in members]
 
     def held(line, members, chunks, stats):
+        if direction is not None:
+            v = direction(members)
+            if v is not None:
+                line, more = at_angle(chunks,v,members[0].pts[0])
+                stats.update(more)
         # A line in a moved row keeps a refit only within the fine-tune limits of its row pose.
         ref = next((m for m in members if m in anchors),None)
         if ref is None:
@@ -408,6 +449,11 @@ def merge(drone, aerial, log, evidence, s, hold=frozenset()):
     join = s.merge_rule == 'join'
     if s.merge_rule not in ('join','split'):
         raise ValueError(f'Unknown merge_rule: {s.merge_rule}')
+    if s.join_angle not in ('row','drone'):
+        raise ValueError(f'Unknown join_angle: {s.join_angle}')
+    # RE-087: row-mates per aerial group (non-glyph lines, before stripe trimming, as row follow counts them).
+    row_angle = join and s.join_angle == 'row'
+    mates = Counter(m.group for m in aerial if not m.glyph)
     joins, plain, joined_note, linked_away = [], [], {}, set()
 
     def key(m):
@@ -509,7 +555,8 @@ def merge(drone, aerial, log, evidence, s, hold=frozenset()):
             if free:
                 segments = straight_segments(a.pts,s.straight_tol_ft)
                 which = assign(a,segments,free,caches,s)
-                path, receipt, why = place(a,segments,which,caches,s,a in anchors)
+                path, receipt, why = place(a,segments,which,caches,s,a in anchors,
+                                           row_angle and mates.get(a.group,0) >= 2)
             else:
                 why = 'its drone pieces are already drawn with another line' if good else 'no same-line drone piece'
             if path is not None:
@@ -542,7 +589,8 @@ def merge(drone, aerial, log, evidence, s, hold=frozenset()):
         fills.extend((a,q) for q in fill)
         note(a,'uncovered stretches offered as fill' if fill else 'covered by drone or below minimum fill length')
     if join:
-        link_and_fold(joins,plain,kept,extensions,partners,caches,evidence,ledger,key,note,linked_away,s,anchors)
+        link_and_fold(joins,plain,kept,extensions,partners,caches,evidence,ledger,key,note,linked_away,s,anchors,
+                      (lambda members: row_direction(members,mates)) if row_angle else None)
         for J in joins:
             names = ', '.join(m.id for m in J['members'])
             owner = max(J['pieces'],key=lambda m:length(m.pts))

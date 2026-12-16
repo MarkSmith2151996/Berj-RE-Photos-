@@ -250,7 +250,8 @@ class RowFollowTest(TestCase):
     def test_one_seen_line_shifts_the_row_without_turning(self):
         drone = self.drone(self.piece(18.,4.,.8,about=(18.,9.)))          # one line, seen 0.8 ft east and turned 4 deg
         log = stub_log('row')
-        result,ledger,_ = merge(drone,self.row(),log,Ground(),self.s)
+        # RE-086 fine-tune of a drone-angle fit: join_angle 'drone' (under 'row' the fit is already on the row angle).
+        result,ledger,_ = merge(drone,self.row(),log,Ground(),replace(self.s,join_angle='drone'))
         r = log['row']['row_follow']
         self.assertEqual(r['action'],'row shifted')
         self.assertEqual(r['applied']['rotation_deg'],0.)
@@ -295,7 +296,8 @@ class RowFollowTest(TestCase):
     def test_row_follow_off_is_the_re085_join(self):
         drone = self.drone(self.piece(9.,4.,.3), self.piece(27.,4.,.3))
         log = stub_log('row')
-        result,ledger,_ = merge(drone,self.row(),log,Ground(),replace(self.s,row_follow=False))
+        # The RE-085 join draws seen lines on their drone fits' angles: join_angle 'drone' (RE-087).
+        result,ledger,_ = merge(drone,self.row(),log,Ground(),replace(self.s,row_follow=False,join_angle='drone'))
         self.assertNotIn('row_follow',log['row'])
         self.assertFalse(any('row_move' in m for m in result))
         self.assertFalse(any(x.startswith('row ') for row in ledger for x in row['actions']))
@@ -304,3 +306,112 @@ class RowFollowTest(TestCase):
         self.assertAlmostEqual(heading_deg(drawn['r0']),90.,places=6)       # unseen lines left on the aerial: the fan
         for k in ('r1','r3'):
             self.assertTrue(any(x.startswith('joined') for row in ledger if row['id']==k for x in row['actions']))
+
+
+class JoinAngleTest(TestCase):
+    """RE-087 join angle. A row of five parallel stall lines 9 ft apart (x = 0..36, y 0..18), one group; row follow is
+    off unless a test says otherwise, so the join alone is tested."""
+    s = replace(Settings(), row_follow=False)
+    xs = RowFollowTest.xs
+
+    def row(self, group='row'):
+        return [line(f'r{i}','stall_line',[(x,0.),(x,18.)],group=group) for i,x in enumerate(self.xs)]
+
+    def piece(self, x, turn, shift, about, span):
+        return RowFollowTest.piece(None, x, turn, shift, about, span)
+
+    def drone(self, *pieces):
+        return [line(f'd{i}','stall_line',p,'drone') for i,p in enumerate(pieces)]
+
+    def drawn(self, result):
+        return RowFollowTest.lines_by_source(None, result)
+
+    def fit(self, ledger, ident):
+        return next(r for r in ledger if r['id']==ident)['merge_rule'][0]['fits'][0]
+
+    def test_joined_line_with_a_5_degree_piece_keeps_the_row_angle(self):
+        # Line x=18 seen over y 2..8, turned 5 deg about (18, 5) and 0.4 ft east: the drone fit leans 5 deg.
+        drone = self.drone(self.piece(18.,5.,.4,(18.,5.),(2.,8.)))
+        result,ledger,_ = merge(drone,self.row(),stub_log('row'),Ground(),self.s)
+        drawn = self.drawn(result)
+        self.assertAlmostEqual(heading_deg(drawn['r2']),90.,places=6)        # drawn at the row's angle
+        np.testing.assert_allclose(drawn['r2'][:,0],18.4,atol=1e-6)          # offset to the piece (its centroid)
+        angles = [heading_deg(p) for p in drawn.values()]
+        self.assertLess(max(angles)-min(angles),1e-6)                       # the whole row stays parallel: no fan
+        self.assertEqual(next(m for m in result if any(x['id']=='r2' for x in m['sources']))['tag'],'both')
+        fit = self.fit(ledger,'r2')
+        self.assertEqual(fit['join_angle'],'row')
+        self.assertAlmostEqual(fit['row_offset_ft'],-.4,places=3)           # signed along the left normal (-1, 0)
+        self.assertAlmostEqual(fit['angle_deg'],5.,places=1)                 # the drone's own angle stays on record
+        old,_,_ = merge(drone,self.row(),stub_log('row'),Ground(),replace(self.s,join_angle='drone'))
+        self.assertAlmostEqual(heading_deg(self.drawn(old)['r2']),95.,places=6)   # the RE-086 fan
+
+    def test_offset_is_length_weighted_at_the_fixed_angle(self):
+        # Two pieces of one line, 6 ft at x=18.2 and 2 ft at x=18.6: offset (6*0.2 + 2*0.6)/8 = 0.3 ft.
+        drone = self.drone(np.array([(18.2,2.),(18.2,8.)]),np.array([(18.6,11.),(18.6,13.)]))
+        result,_,_ = merge(drone,self.row(),stub_log('row'),Ground(),self.s)
+        np.testing.assert_allclose(self.drawn(result)['r2'][:,0],18.3,atol=1e-6)
+
+    def test_lone_group_line_keeps_the_drone_angle(self):
+        aerial = [line('solo','stall_line',[(18.,0.),(18.,18.)],group='solo')]
+        drone = self.drone(self.piece(18.,5.,.4,(18.,5.),(2.,8.)))
+        result,ledger,_ = merge(drone,aerial,stub_log('solo'),Ground(),self.s)
+        self.assertAlmostEqual(heading_deg(self.drawn(result)['solo']),95.,places=6)
+        self.assertNotIn('join_angle',self.fit(ledger,'solo'))
+        same,_,_ = merge(drone,aerial,stub_log('solo'),Ground(),replace(self.s,join_angle='drone'))
+        self.assertEqual(result,same)
+
+    def test_drone_setting_reproduces_the_re086_join(self):
+        # 'drone' is the RE-086 code path: seen lines on their drone fits, unseen row-mates on the aerial, and no
+        # RE-087 receipt keys. Checked with row follow off and on.
+        drone = self.drone(self.piece(9.,4.,.3,(18.,9.),(5.,13.)), self.piece(27.,4.,.3,(18.,9.),(5.,13.)))
+        result,ledger,_ = merge(drone,self.row(),stub_log('row'),Ground(),replace(self.s,join_angle='drone'))
+        drawn = self.drawn(result)
+        self.assertAlmostEqual(heading_deg(drawn['r1']),94.,places=6)
+        self.assertAlmostEqual(heading_deg(drawn['r0']),90.,places=6)
+        self.assertFalse(any('join_angle' in f for r in ledger for x in r.get('merge_rule',[]) for f in x['fits']))
+        on = replace(Settings(),join_angle='drone')
+        log = stub_log('row')
+        moved,_,_ = merge(drone,self.row(),log,Ground(),on)
+        self.assertEqual(log['row']['row_follow']['action'],'row moved')
+        log2 = stub_log('row')
+        again,_,_ = merge(drone,self.row(),log2,Ground(),replace(on,join_angle='row'))
+        # On a moved row that fits its drone exactly, both angles draw the same lines (to rounding).
+        self.assertEqual([m['sources'] for m in moved],[m['sources'] for m in again])
+        for m,n in zip(moved,again):
+            np.testing.assert_allclose(m['ground_ft'],n['ground_ft'],atol=1e-9)
+
+    def test_row_moved_by_row_follow_keeps_its_row_pose_angle(self):
+        # Default settings (row follow on): one seen line, 0.8 ft east and turned 4 deg. The row shifts 0.8 ft; the
+        # seen line is drawn at the row angle through its piece, so it fine-tunes (offset 0 ft), not past the limit.
+        drone = self.drone(RowFollowTest.piece(None,18.,4.,.8,about=(18.,9.)))
+        log = stub_log('row')
+        result,ledger,_ = merge(drone,self.row(),log,Ground(),Settings())
+        self.assertEqual(log['row']['row_follow']['action'],'row shifted')
+        drawn = self.drawn(result)
+        for i,x in enumerate(self.xs):
+            np.testing.assert_allclose(drawn[f'r{i}'][:,0],x+.8,atol=1e-6)
+        fit = self.fit(ledger,'r2')
+        self.assertFalse(fit['row_pose'])
+        self.assertEqual(fit['join_angle'],'row')
+
+    def test_linked_and_folded_lines_keep_the_row_angle(self):
+        # Two collinear aerial pieces of one stall line (a break at y 8..10, hidden by a car) in a row of three, seen
+        # turned 3 deg about (0.3, 10): the link refit keeps the row angle, through the pieces' length-weighted centroid.
+        aerial = [line('a','stall_line',[(0.,0.),(0.,8.)],group='row'), line('b','stall_line',[(0.,10.),(0.,20.)],group='row'),
+                  line('m','stall_line',[(9.,0.),(9.,20.)],group='row')]
+        tilt = lambda y0,y1: np.array([(.3+(y0-10)*np.tan(np.radians(3)),y0),(.3+(y1-10)*np.tan(np.radians(3)),y1)])
+        drone = self.drone(tilt(1.,6.),tilt(12.,18.))
+        hidden = lambda p: ~((p[...,1]>8)&(p[...,1]<10))
+        result,ledger,_ = merge(drone,aerial,stub_log('row'),Ground(pavement=hidden,paint=lambda p: np.zeros(p.shape[:-1],bool)),self.s)
+        joined = [m for m in result if {x['id'] for x in m['sources']} >= {'a','b'}]
+        self.assertEqual(len(joined),1)
+        self.assertAlmostEqual(heading_deg(joined[0]['ground_ft']),90.,places=6)
+        yc = (5*3.5+6*15.)/11                                                # centroid of the 5 ft and 6 ft pieces
+        np.testing.assert_allclose(np.asarray(joined[0]['ground_ft'])[:,0],.3+(yc-10)*np.tan(np.radians(3)),atol=1e-6)
+        link = [f for r in ledger if r['id']=='a' for x in r.get('merge_rule',[]) for f in x['fits'] if 'linked' in f]
+        self.assertEqual(link[0]['join_angle'],'row')
+        old,_,_ = merge(drone,aerial,stub_log('row'),Ground(pavement=hidden,paint=lambda p: np.zeros(p.shape[:-1],bool)),
+                        replace(self.s,join_angle='drone'))
+        tilted = [m for m in old if {x['id'] for x in m['sources']} >= {'a','b'}]
+        self.assertAlmostEqual(heading_deg(tilted[0]['ground_ft']),87.,places=6)

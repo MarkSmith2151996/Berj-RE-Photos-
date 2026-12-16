@@ -161,3 +161,127 @@ def test_a_faded_tip_past_the_overlay_end_extends_the_line_and_a_crossing_line_d
     assert lengths.probe_end(td, blocked, inside, _Frame(), [2., 3.], [22.5, 3.]) == 0.      # no paint at the end itself
     td2 = np.full((80, 400, 3), 90, np.uint8); cv.line(td2, (20, 30), (390, 30), (200, 200, 200), 3)
     assert lengths.probe_end(td2, blocked, inside, _Frame(), [2., 3.], [18., 3.]) == 0.      # paint runs on: not its tip
+
+
+# RE-087: magnet result.json -> renderer marks (natural/magnet.py). Synthetic results only.
+
+def _magnet_mark(i, kind, pts, tag='both', sources=(), group='R'):
+    pts = np.asarray(pts, float)
+    return dict(id=f'line-{i:04d}', kind=kind, group=group, tag=tag, sources=[dict(id=s, layer=l, source=l) for l, s in sources],
+                ground_ft=pts.tolist(), photo_px=(pts*10).tolist())
+
+
+def test_magnet_marks_keep_the_overlay_geometry_and_draw_every_kind():
+    from pipeline.v3.lines.natural import magnet
+    arrow = [(0, 0), (2, 0), (2, 1), (3, 1), (1, 3), (-1, 1), (0, 1), (0, 0)]
+    result = dict(marks=[
+        _magnet_mark(1, 'stall_line', [(0, 0), (0, 18)], sources=[('aerial', 'a1'), ('drone', 'd1')]),
+        _magnet_mark(2, 'divider', [(0, 0), (40, 0.5)], tag='aerial-only', sources=[('aerial', 'a2')]),
+        _magnet_mark(3, 'zone_edge', [(0, 0), (5, 0), (5, 5)], sources=[('aerial', 'a3')], group='Z'),
+        _magnet_mark(4, 'stripe', [(1, 1), (4, 4)], tag='drone-only', sources=[('drone', 'g/stroke-1')], group='Z'),
+        _magnet_mark(5, 'arrow', arrow, tag='drone-only', sources=[('drone', 'arr')], group='arr'),
+        _magnet_mark(6, 'arrow', [(0, 0), (3, 0), (2.5, .5)], tag='drone-only', sources=[('drone', 'arr2')], group='arr2'),
+        _magnet_mark(7, 'symbol', [(0, 0), (1, 1), (2, 0), (1, -1)], tag='drone-only', sources=[('drone', 'sym')], group='sym'),
+        _magnet_mark(8, 'other', [(0, 0), (6, 0)], tag='drone-only', sources=[('drone', 'retrace/strip/x')], group='strip/x')])
+    colours = {m['id']: ('blue' if m['group'] == 'Z' else 'yellow') for m in result['marks']}
+    out = magnet.from_magnet(result, colours)
+    assert [m['kind'] for m in out] == ['line', 'line', 'line', 'stripe', 'fill', 'line', 'line', 'line']
+    assert [m['type'] for m in out[:4]] == ['stall', 'divider', 'zone_edge', 'stripe']
+    for m, src in zip(out, result['marks']):
+        assert m['pts'] == src['ground_ft']                                  # the overlay's own points: no length change
+        assert magnet.length_ft(m['pts']) == magnet.length_ft(src['ground_ft'])
+        assert m['color'] == colours[src['id']] and m['width_in'] == 4.
+    assert [m['source'] for m in out[:4]] == ['paint', 'aerial', 'paint', 'paint']
+
+
+def test_magnet_marks_refuse_a_colour_the_renderer_cannot_draw():
+    from pipeline.v3.lines.natural import magnet
+    result = dict(marks=[_magnet_mark(1, 'stall_line', [(0, 0), (0, 18)], sources=[('aerial', 'a1')])])
+    try:
+        magnet.from_magnet(result, {'line-0001': 'white'})
+    except ValueError as err:
+        assert 'white' in str(err)
+    else:
+        raise AssertionError('white was accepted')
+
+
+def test_magnet_sources_inherit_colour_row_and_zone_aerial_first():
+    from pipeline.v3.lines.natural import magnet
+    index = magnet.source_index(
+        drone=dict(marks=[dict(id='d1', color='yellow', row='3/east'), dict(id='d2', color='blue', zone='3/z')]),
+        aerial=dict(marks=[dict(id='a1', color='white', row='R')]),
+        coarse=dict(marks=[dict(id='c1', color='yellow', row='C')]),
+        retraces=dict(marks=[dict(id='strip/x', color=None)]))
+    both = _magnet_mark(1, 'stall_line', [(0, 0), (0, 18)], sources=[('drone', 'd1'), ('aerial', 'a1')])
+    drone = _magnet_mark(2, 'zone_edge', [(0, 0), (5, 0)], tag='drone-only', sources=[('drone', 'd2')])
+    coarse = _magnet_mark(3, 'stall_line', [(0, 0), (0, 18)], tag='aerial-only', sources=[('aerial', 'coarse/c1')])
+    strip = _magnet_mark(4, 'other', [(0, 0), (6, 0)], tag='drone-only', sources=[('drone', 'retrace/strip/x')])
+    assert magnet.inherited(both, index)['color'] == 'white' and magnet.inherited(both, index)['row'] == 'R'
+    assert magnet.inherited(drone, index)['zone'] == '3/z'
+    assert magnet.inherited(coarse, index)['row'] == 'C'
+    assert magnet.inherited(strip, index)['source'] == 'drone:retrace/strip/x'
+    doc = magnet.colour_doc(dict(marks=[both, drone, coarse, strip]), index)
+    assert [l['points'] for l in doc['lines']][0] == both['photo_px']
+    assert doc['lines'][0]['row'] == 'R' and 'row' not in doc['lines'][1] and doc['zones'] == [dict(id='3/z', color='blue')]
+
+
+def test_measured_palette_takes_the_photo_s_poles_and_white_only_without_one():
+    from pipeline.v3.lines.natural import magnet
+    meas = lambda clusters, lines: dict(clusters_delta_ab=clusters, lines={i: dict(measured_color=c) for i, c in enumerate(lines)}, zones={})
+    both = meas({'white': [0, 0], 'yellow': [0, 6], 'blue': [0, -7]}, ['white', 'yellow', 'blue'])
+    assert magnet.measured_palette(both, {}) == ['yellow', 'blue']
+    unmeasured_blue = meas({'white': [0, 0], 'yellow': [0, 6], 'blue': [0, -7]}, ['white', 'yellow', 'unclear'])
+    assert magnet.measured_palette(unmeasured_blue, {}) == ['yellow']
+    assert magnet.measured_palette(meas({'white': [0, 0]}, ['white', 'white']), {}) == ['white']
+
+
+def test_magnet_colour_gives_one_colour_per_row_from_the_photo():
+    """A row of four stall lines painted yellow (inherited white) and a blue zone of two edges on grey pavement: the
+    palette is measured (yellow, blue), the row is one colour, and the zone edges keep their measured blue."""
+    from pipeline.v3.lines.natural import magnet
+    img = np.full((400, 700, 3), 90, np.uint8)
+    marks, index = [], {}
+    for i, x in enumerate((60, 140, 220, 300)):
+        cv.line(img, (x, 60), (x, 180), (60, 190, 220), 5)
+        p = [(x, 60), (x, 180)]
+        marks.append(dict(id=f'line-{i:04d}', kind='stall_line', group='R', tag='both', sources=[dict(id=f'a{i}', layer='aerial', source='aerial')],
+                          ground_ft=(np.asarray(p, float)/10).tolist(), photo_px=p))
+        index[('aerial', f'a{i}')] = dict(color='white', row='R', zone=None)
+    for j, (a, b) in enumerate((((420, 60), (620, 60)), ((420, 160), (620, 160)), ((420, 60), (420, 160)))):
+        cv.line(img, a, b, (180, 110, 50), 5)
+        marks.append(dict(id=f'line-{10+j:04d}', kind='zone_edge', group='Z', tag='both', sources=[dict(id=f'z{j}', layer='aerial', source='aerial')],
+                          ground_ft=(np.asarray([a, b], float)/10).tolist(), photo_px=[a, b]))
+        index[('aerial', f'z{j}')] = dict(color='white', row=None, zone='Z')
+    colours, ledger = magnet.colour_marks(img, dict(marks=marks), index)
+    assert ledger['palette'] == ['yellow', 'blue']
+    assert {colours[f'line-{i:04d}'] for i in range(4)} == {'yellow'}
+    assert {colours[f'line-{10+j:04d}'] for j in range(3)} == {'blue'}
+    row = next(r for r in ledger['rows'] if r['row'] == 'R')
+    assert row['changed'] and row['colour'] == 'yellow' and row['before'] == {'white': 4}
+
+
+def test_neutral_paint_takes_the_colour_of_the_clearly_measured_rows():
+    from pipeline.v3.lines.natural import magnet
+    row = lambda measured, n, why='measured on the best-visible stall lines': dict(measured=measured, samples=n, why=why)
+    rows = {'a': row('yellow', 300), 'b': row('yellow', 120), 'c': row('blue', 90), 'd': row('white', 900),
+            'e': row('blue', 5000, 'best-visible paint unclear; kept the row majority')}
+    assert magnet.measured_neutral(rows, ['yellow', 'blue']) == 'yellow'
+    assert magnet.measured_neutral({'a': row('yellow', 100), 'c': row('blue', 100)}, ['yellow', 'blue']) is None
+    assert magnet.measured_neutral({'d': row('white', 900)}, ['yellow', 'blue']) is None
+    assert magnet.measured_neutral({'c': row('blue', 50)}, ['yellow', 'blue']) == 'blue'
+
+
+def test_a_neutral_stripe_or_symbol_takes_the_measured_paint_around_it_and_a_line_does_not():
+    from pipeline.v3.lines.natural import magnet
+    mark = lambda i, kind, pts: dict(id=i, kind=kind, ground_ft=pts)
+    result = dict(marks=[mark('edge', 'zone_edge', [(0, 0), (10, 0)]), mark('edge2', 'zone_edge', [(0, 0), (0, 10)]),
+                         mark('far', 'stall_line', [(40, 0), (40, 18)]), mark('stripe', 'stripe', [(2, 2), (5, 5)]),
+                         mark('glyph', 'symbol', [(4, 3), (5, 4), (4, 5)]), mark('line', 'stall_line', [(3, 1), (3, 8)]),
+                         mark('lonely', 'symbol', [(80, 80), (81, 81)]), mark('piece', 'other', [(1, 1), (6, 1)])])
+    meas = dict(lines={'edge': dict(measured_color='blue'), 'edge2': dict(measured_color='blue'),
+                       'far': dict(measured_color='yellow'), 'stripe': dict(measured_color='white'),
+                       'glyph': dict(measured_color='white'), 'line': dict(measured_color='white'),
+                       'lonely': dict(measured_color='white'), 'piece': dict(measured_color='white')})
+    rule_b = dict(outside_rows={k: dict(before='white', after='yellow') for k in ('stripe', 'glyph', 'line', 'lonely', 'piece')})
+    out = magnet.part_colours(result, meas, rule_b, ['yellow', 'blue'])
+    assert set(out) == {'stripe', 'glyph'} and {c for c, _ in out.values()} == {'blue'}
