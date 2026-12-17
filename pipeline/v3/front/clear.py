@@ -19,6 +19,7 @@ from pipeline.v3.cleanslate import concrete as c
 from pipeline.v3.cleanslate.concrete import Stack, dilate, inward
 from pipeline.v3.cleanslate.ground_features import component, paste, presence
 
+from . import protect
 from .common import Run, StageError, dump, image, load, mask, mask_sha, px, sha, write, write_mask
 from .masks import pavement_residual
 
@@ -717,12 +718,28 @@ def clear(run: Run) -> dict:
     write(folder / 'cleared_only.png', stack.frame)
     stack.add('Keep - source-visible fixtures', base, keep.astype(np.uint8) * 255)
     write(folder / 'cleared.png', stack.frame)
+    rules = {}
+    if protect.on(run, protect.PROTECT) or protect.on(run, protect.GATE):
+        # RE-089: the protected-things map, from the daylight photo (and the plate inside removals).
+        rules['protected'] = protect.build(run)
+    for stale in ('gate.json', 'gate_rejected.png'):
+        (folder / stale).unlink(missing_ok=True)
+    if protect.on(run, protect.GATE):
+        # RE-089 rule 2: each area of the clear's change has to remove its target and spare protected things.
+        protected, ref = protect.load_map(run)
+        targets = protect.Targets(base, protect.item_targets(run), protected, s)
+        _, reverted, thrown_rows = protect.gate('clear', base, stack.frame, targets=targets, protected=protected, ref=ref,
+                                                s=s, aimed=True)
+        if reverted.any():
+            stack.add('Stage gate - clear changes thrown out', base, reverted.astype(np.uint8) * 255)
+            write(folder / 'cleared.png', stack.frame)
+        rules['gate'] = {k: v for k, v in protect.write_ledger(folder, 'clear', thrown_rows, reverted).items() if k != 'rows'}
     changed = np.any(base != stack.frame, axis=2)
     report = dict(tiles=len(boxes), aligned=len(tiles), blocked=blocked,
                   tone=tone, second_looks=looks, uncovered_edit_px=int(gaps.sum()), uncovered_fraction=round(float(gaps.sum() / max(1, m['edit'].sum())), 4),
                   edge_feather_px=edge, keep=keep_stats, edit_sha256=mask_sha(m['edit']), went_along_px=int(along.sum()),
                   seam_feather_px=px(c.PRESET['seam_feather'], s, 24), changed_outside_edit=int((changed & ~m['edit']).sum()),
-                  layers=stack.layers)
+                  layers=stack.layers, **rules)
     dump(folder / 'clear.json', report)
     if (blocked or report['uncovered_fraction'] > .005) and not run.flag('clear_allow_gaps'):
         raise StageError(f"clear left gaps: blocked tiles {blocked}, {report['uncovered_fraction']:.1%} of the edit region uncovered; "
@@ -848,6 +865,10 @@ def condition(run: Run) -> dict:
         shutil.rmtree(folder / 'layers')
     stack = Stack(folder, base)
     stack.add('Cleared lot', plate, inward(edit, report['edge_feather_px']))
+    gate_on, protect_on = protect.on(run, protect.GATE), protect.on(run, protect.PROTECT)
+    thrown = source / 'gate_rejected.png'
+    if gate_on and thrown.exists():         # RE-089: what the clear's own gate threw out stays thrown out
+        stack.add('Stage gate - clear changes thrown out', base, mask(thrown).astype(np.uint8) * 255)
     x, y, w, h = cv.boundingRect(m['lot'].astype(np.uint8))
     sl = np.s_[y:y + h, x:x + w]
     # Pavement right beside a removed object still carries its contact shadow, which reads as a
@@ -992,6 +1013,30 @@ def condition(run: Run) -> dict:
                 raise StageError('run spotfix on the current clear before condition')
             spot_edit = mask(spot / 'changed.png')
             stack.add('Whole-object spot repairs', image(spot / 'spotfixed.png'), spot_edit.astype(np.uint8) * 255)
+    rules = {}
+    for stale in ('gate.json', 'gate_rejected.png'):
+        (folder / stale).unlink(missing_ok=True)
+    if gate_on or protect_on:
+        protected, ref = protect.load_map(run)
+        if protected is None:              # a clear that had nothing to edit wrote no map
+            protect.build(run)
+            protected, ref = protect.load_map(run)
+    if gate_on:
+        # RE-089 rule 2: the condition stage's own layers (condition, features, border lines) against
+        # what it started from, the cleared lot with the spot repairs.
+        previous = image(source / 'cleared.png')
+        if spot_edit.any():
+            previous[spot_edit] = image(spot / 'spotfixed.png')[spot_edit]
+        targets = protect.Targets(base, protect.item_targets(run), protected, s)
+        _, reverted, thrown_rows = protect.gate('condition', previous, stack.frame, targets=targets, protected=protected,
+                                                ref=ref, s=s, aimed=False)
+        if reverted.any():
+            stack.add('Stage gate - condition changes thrown out', previous, reverted.astype(np.uint8) * 255)
+        rules['gate'] = {k: v for k, v in protect.write_ledger(folder, 'condition', thrown_rows, reverted).items() if k != 'rows'}
+    if protect_on:
+        # RE-089 rule 1: permanent things go on top last, from the best earlier stage that had them whole.
+        stack.add('Protected - permanent things', ref, protected.astype(np.uint8) * 255)
+        rules['protected_layer_px'] = int(protected.sum())
     write(folder / 'master.png', stack.frame)
     changed = np.any(base != stack.frame, axis=2)
     colours = dict(cracks=(230, 80, 230), joints=(255, 220, 35), patches=(35, 35, 250), stains=(20, 165, 255), puddles=(255, 125, 20))
@@ -1007,6 +1052,6 @@ def condition(run: Run) -> dict:
                   pads_that_are_stains=sum(r.get('skipped', '').startswith('dark and inside') for r in rows),
                   features_withdrawn=sum('withdrawn' in r for r in rows), border_line_px=int(border.sum()),
                   features_present=sum(r['verified'] for r in rows), changed_outside_edit=int((changed & ~(m['edit'] | spot_edit)).sum()),
-                  keep_px=int(keep.sum()), layers=stack.layers)
+                  keep_px=int(keep.sum()), layers=stack.layers, **rules)
     dump(folder / 'condition.json', result)
     return {k: v for k, v in result.items() if k != 'layers'}

@@ -660,6 +660,7 @@ def render(a) -> None:
                 rows.append(row)
     selected = np.zeros(zones.shape, bool)
     new_boxes = {}
+    committed = []
     for row in rows:
         key = row['id']
         verdict = decisions.get(key, {})
@@ -683,8 +684,29 @@ def render(a) -> None:
         selected |= diff
         new_boxes[key] = bounds(core, 28)
         row['changed_pixels'] = int(diff.sum())
+        committed.append((key, core))
     candidate = full.copy()
     candidate[view] = assembled
+    if getattr(a, 'stage_gate', 1) and committed:
+        # RE-089 rule 2: each committed edit has to remove its own target and spare protected things.
+        from . import protect
+        x0, y0 = meta['box'][:2]
+        targets = []
+        for key, core in committed:
+            l, t, r, b = c.bbox(core)
+            targets.append(dict(id=key, box=(x0 + l, y0 + t, x0 + r, y0 + b), mask=core[t:b, l:r]))
+        protected, ref = protect.load_map(Path(meta['master']).parents[1])
+        daylight = image(Path(meta['daylight']))
+        scale = full.shape[1] / 5280
+        gated, reverted, ledger = protect.gate('zone2', full, candidate, targets=protect.Targets(daylight, targets, protected, scale),
+                                               protected=protected, ref=ref, s=scale, aimed=True, exclude_targets=True)
+        candidate = gated
+        assembled = candidate[view].copy()
+        protect.write_ledger(a.out, 'zone2', ledger, reverted, dict(protected_map=protected is not None))
+        thrown = {t for g in ledger for t in g.get('targets', []) if g['kind'] in ('target', 'target area')}
+        for row in rows:
+            if row['id'] in thrown:
+                row['status'] = 'thrown out by the stage gate'
     write(a.out/'master.png', candidate)
     delta = np.any(image(a.out/'master.png') != full, axis=2)
     inside = np.zeros(delta.shape, bool)
@@ -773,6 +795,8 @@ def main() -> None:
     p0.add_argument('--out', type=Path, required=True)
     p0.add_argument('--targets', type=Path, required=True)
     p0.add_argument('--decisions', type=Path, required=True)
+    p0.add_argument('--stage-gate', type=int, choices=(0, 1), default=1,
+                    help='RE-089 rule 2: throw out an edit that does not remove its target or damages protected things')
     p0 = sub.add_parser('review')
     p0.add_argument('--out', type=Path, required=True)
     p0 = sub.add_parser('roads', help='Remove the road vehicles the masks stage handed to zone 2')

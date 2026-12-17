@@ -278,6 +278,30 @@ def run(a):
                 applied[region] |= diff
                 record.update(status='removed', selected=i, changed_pixels=int(diff.sum()))
                 break
+    gate_info = None
+    if getattr(a, 'stage_gate', 1) and applied.any():
+        # RE-089 rule 2: each removal has to take its own target away and spare protected things.
+        from . import protect as rules
+        targets = []
+        for record in ledger:
+            if record.get('status') != 'removed':
+                continue
+            l, t, r, b = record['box']
+            own = applied[t:b, l:r] & np.any(current[t:b, l:r] != src[t:b, l:r], axis=2)
+            if own.any():
+                targets.append(dict(id=record['id'], box=(l, t, r, b), mask=own))
+        run_folder = getattr(a, 'protected_run', None)
+        protected, ref = rules.load_map(run_folder) if run_folder else (None, None)
+        scale = src.shape[1] / 5280
+        gated, reverted, rows_out = rules.gate('trash', src, current, targets=rules.Targets(src, targets, protected, scale),
+                                               protected=protected, ref=ref, s=scale, aimed=True, exclude_targets=True)
+        current = gated
+        applied &= ~reverted
+        gate_info = rules.write_ledger(a.out, 'trash', rows_out, reverted, dict(protected_map=protected is not None))
+        thrown = {t for g in rows_out for t in g.get('targets', []) if g['kind'] in ('target', 'target area')}
+        for record in ledger:
+            if record['id'] in thrown:
+                record['status'] = 'thrown out by the stage gate'
     write(a.out/'master.png', current)
     delta = np.any(image(a.out/'master.png') != src, axis=2)
     if (delta & ~base_allowed).any() or not np.array_equal(delta, applied):
@@ -285,7 +309,8 @@ def run(a):
     write(a.out/'diff.png', delta.astype('uint8')*255)
     dump(a.out/'trash.json', dict(settings=asdict(s), image_sha256=sha(a.image), zones_sha256=sha(a.zones),
          master_sha256=sha(a.out/'master.png'), changed_by_zone=[int((delta & (zones == i)).sum()) for i in (1, 2, 3)],
-         protection_changed=int((delta & protect).sum()), edits=ledger))
+         protection_changed=int((delta & protect).sum()), edits=ledger,
+         **({'gate': {k: v for k, v in gate_info.items() if k != 'rows'}} if gate_info else {})))
 
 
 def main():
@@ -296,6 +321,9 @@ def main():
     p.add_argument('--settings', type=Path, help='JSON overrides for the named Settings fields')
     p.add_argument('--model')
     p.add_argument('--vision-limit', type=int, default=60)
+    p.add_argument('--stage-gate', type=int, choices=(0, 1), default=1,
+                   help='RE-089 rule 2: throw out a removal that does not take its target away or damages protected things')
+    p.add_argument('--protected-run', type=Path, help='Front run folder whose 04-clear/protected.png the gate protects')
     a = p.parse_args()
     if inside_repo(a.out) or 'baseline' in (part.lower() for part in a.out.resolve().parts):
         p.error('Use a new private output folder outside the repository and baseline tree')

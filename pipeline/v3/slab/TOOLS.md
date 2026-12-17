@@ -52,6 +52,8 @@ python -m pipeline.v3.slab spotfix --photo "$daylight" --plan "$spots/plan.json"
 
 The photo and plan must match by SHA-256; `--current` must preserve every reserved pixel. The tool groups intersecting body and shadow envelopes with a 21 px native margin, registers audited 4:3 crops at ≤4 px p90, pastes source-visible fixtures from optional traced mattes, and retries a failed group once. `--review veto.json` maps `G01/attempt1`-style keys to rejection reasons after crop review. An unaccepted group is restored whole. The numerical check is not a visual sign-off; inspect curb/joint/paint continuity, body remnants, and fixture shadows on the crops.
 
+RE-089: on the `judge=0` route `leftovers` takes the front's protected-things map (`04-clear/protected.png`) with `protect_fixtures` on (the default): protected pixels are not pavement, never a leftover, and are each group's `fixture.png`; `execute(..., reference=, came_back=, replay=)` pastes fixtures from their own source, never greys them for a retry, rejects an attempt that shows a removed object more than the cleared lot, and can replay an earlier run's generations. With `stage_gate` on, `gate_stage` keeps a group's repair only if its objects' own mask pixels show at least a tenth less than in the cleared lot, protected pixels left out (`04-spotfix/gate.json`). See `front/protect.py` and the front section of `pipeline/v3/TOOLS.md`.
+
 ## Stages
 
 Each stage runs in its own `run-capped <--memory>` subprocess and is recorded in `OUT/progress.json`. Running the

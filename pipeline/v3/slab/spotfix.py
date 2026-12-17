@@ -144,7 +144,7 @@ LEFT_SHARE = .10     # share of a removed object's footprint the cleared lot sti
 LEFT_GAP = .02       # share of its footprint no accepted clear tile covered (the daylight base, object and all)
 
 
-def leftover_measures(base, cleared, body, shadow, gaps, clean, ident, s, surface=None, skip=None):
+def leftover_measures(base, cleared, body, shadow, gaps, clean, ident, s, surface=None, skip=None, protected=None):
     """What the lot clear left of one removed object, read inside its own footprint (body and shadow).
 
     ``clean`` is cleared pavement nothing was removed from. A footprint pixel is left over when the
@@ -154,6 +154,9 @@ def leftover_measures(base, cleared, body, shadow, gaps, clean, ident, s, surfac
     surfaces (asphalt meeting a walk or an older slab) is not a blob and does not count. Pieces
     smaller than a wheel would be are left out. Also measured: the share of the footprint no clear
     tile covered, and how much of the object's own fine structure the cleared lot still shows.
+    ``protected`` (RE-089) are permanent things standing in or over the footprint (a pole in front of the
+    object, lamp heads above it): they are not pavement, never part of a leftover, and the structure
+    test leaves them out.
     Only the footprint on the lot ``surface`` is read for blobs (what stood against a wall or on
     grass is not pavement), and before reading, everything around that is not clean pavement (paint,
     kept things, other ground) is filled with the clean pavement's own smoothed level, so a stripe
@@ -172,6 +175,8 @@ def leftover_measures(base, cleared, body, shadow, gaps, clean, ident, s, surfac
         surface = np.ones(core.shape, bool)
     if skip is not None:        # paint and kept fixtures inside the footprint are not pavement either
         surface = surface & ~skip
+    if protected is not None:   # nor are permanent things standing in or over it
+        surface = surface & ~protected
     h, w = core.shape
     x0, y0, x1, y1 = xs.min(), ys.min(), xs.max() + 1, ys.max() + 1
     size = max(x1 - x0, y1 - y0)
@@ -224,11 +229,41 @@ def leftover_measures(base, cleared, body, shadow, gaps, clean, ident, s, surfac
     core = core | (c.dilate(beside, 3) & surface)
     contours, _ = cv.findContours((body == ident).astype(np.uint8), cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE)
     pieces = [q.reshape(-1, 2) for q in contours if len(q) >= 3]
-    kept = structure_kept(base, cleared, np.ones(core.shape, bool), pieces) if pieces else None
+    kept = structure_kept(base, cleared, np.ones(core.shape, bool) if protected is None else ~protected, pieces) if pieces else None
     return dict(core_px=int(core.sum()), lot_px=int(part.sum()), left_px=int(remnant.sum()), beside_px=int(beside.sum()),
                 left_share=round(float(remnant.sum() / max(part.sum(), 1)), 4),
                 gap_share=round(float((core & gaps).sum() / core.sum()), 4), structure_kept=None if kept is None else round(kept, 3),
                 cut=round(cut, 2)), core, remnant
+
+
+def leftover_context(run: Run) -> dict:
+    """Everything the leftover reading needs besides the image it reads (the same for the plan and the gate)."""
+    from ..front import protect
+
+    folder, source = run.dir('masks'), run.dir('clear')
+    base = image(run.base)
+    shape = base.shape[:2]
+    body = image(folder / 'body_owner.png', cv.IMREAD_UNCHANGED)
+    shadow = image(folder / 'shadow_owner.png', cv.IMREAD_UNCHANGED)
+    gaps = mask(source / 'gaps.png')
+    edit = mask(source / 'edit.png')
+    kept = mask(folder / 'kept_objects.png')
+    # Blobs are read on the lot's own pavement only: a walk or a pad the envelope reaches is another surface.
+    lot = c.inward(mask(folder / 'lot.png'), 3) == 255
+    items = [i for i in load(folder / 'items.json') if i['decision'] == 'remove' and i.get('route') != 'road']
+    removed = np.isin(body, [i['id'] for i in items]) | np.isin(shadow, [i['id'] for i in items])
+    # Paint, kept things and the fixtures the clear itself put back (poles, posts) are not pavement.
+    restored = mask(source / 'keep.png') if (source / 'keep.png').exists() else np.zeros(shape, bool)
+    skip = c.dilate(mask(folder / 'paint.png') | kept | restored, 2)
+    clean = edit & ~gaps & ~c.dilate(removed, 4) & ~skip
+    protected_map = guarded = None
+    if protect.on(run, protect.PROTECT):
+        protected_map, _ = protect.load_map(run)
+        if protected_map is None:
+            raise StageError('the protected-things map is missing: rerun clear with protect_fixtures on')
+        guarded = c.dilate(protected_map, 1)        # a hat reads a thin pole's edge pixels as well
+    return dict(base=base, body=body, shadow=shadow, gaps=gaps, kept=kept, lot=lot, items=items, skip=skip, clean=clean,
+                protected_map=protected_map, protected=guarded)
 
 
 def leftovers(run: Run, dest: Path) -> dict:
@@ -246,24 +281,14 @@ def leftovers(run: Run, dest: Path) -> dict:
 
     folder, source = run.dir('masks'), run.dir('clear')
     current = source / 'cleared.png'
-    base, cleared = image(run.base), image(current)
+    cleared = image(current)
+    x = leftover_context(run)
+    base, body, shadow, gaps, kept, items, guarded = x['base'], x['body'], x['shadow'], x['gaps'], x['kept'], x['items'], x['protected']
     shape = base.shape[:2]
-    body = image(folder / 'body_owner.png', cv.IMREAD_UNCHANGED)
-    shadow = image(folder / 'shadow_owner.png', cv.IMREAD_UNCHANGED)
-    gaps = mask(source / 'gaps.png')
-    edit = mask(source / 'edit.png')
-    kept = mask(folder / 'kept_objects.png')
-    # Blobs are read on the lot's own pavement only: a walk or a pad the envelope reaches is another surface.
-    lot = c.inward(mask(folder / 'lot.png'), 3) == 255
-    items = [i for i in load(folder / 'items.json') if i['decision'] == 'remove' and i.get('route') != 'road']
-    removed = np.isin(body, [i['id'] for i in items]) | np.isin(shadow, [i['id'] for i in items])
-    # Paint, kept things and the fixtures the clear itself put back (poles, posts) are not pavement.
-    restored = mask(source / 'keep.png') if (source / 'keep.png').exists() else np.zeros(shape, bool)
-    skip = c.dilate(mask(folder / 'paint.png') | kept | restored, 2)
-    clean = edit & ~gaps & ~c.dilate(removed, 4) & ~skip
     placements, measured = {}, []
     for item in items:
-        found = leftover_measures(base, cleared, body, shadow, gaps, clean, item['id'], run.s, surface=lot, skip=skip)
+        found = leftover_measures(base, cleared, body, shadow, gaps, x['clean'], item['id'], run.s, surface=x['lot'],
+                                  skip=x['skip'], protected=guarded)
         if found is None:
             continue
         row, core, remnant = found
@@ -300,14 +325,21 @@ def leftovers(run: Run, dest: Path) -> dict:
             left |= placements[ident][3]
         envelope = region & ~kept
         local = at(box)
+        # RE-089 rule 1: permanent things are the group's fixtures (pasted back from their source) and
+        # never a leftover of the object.
+        fixture = (x['protected_map'] & region) if guarded is not None else np.zeros(shape, bool)
+        if guarded is not None:
+            left &= ~guarded
         for label, pixels in [('region', envelope), ('core', core), ('body', left), ('keep', ~c.dilate(core, 4)),
-                              ('fixture', np.zeros(shape, bool))]:
+                              ('fixture', fixture)]:
             write_mask(dest / key / f'{label}.png', pixels[local])
         reserved |= region
         result.append(dict(id=key, box=box, items=[placements[k][0] for k in group], protected_box_core_overlap=0,
                            left_px=int(sum(placements[k][4] for k in group))))
     spec = dict(route='leftovers', photo_sha256=sha(current), evidence_sha256=None, groups=result, reserved_sha256=None,
                 measured=measured, thresholds=dict(left_share=LEFT_SHARE, gap_share=LEFT_GAP, structure_kept=STILL_THERE))
+    if guarded is not None:
+        spec['protected'] = dict(pixels=int(x['protected_map'].sum()), rule='protect_fixtures')
     write_mask(dest / 'reserved.png', reserved)
     spec['reserved_sha256'] = sha(dest / 'reserved.png')
     dump(dest / 'plan.json', spec)
@@ -370,7 +402,51 @@ def check(ref, candidate, body, core, guards, parts):
     return dict(accepted=not reasons, rejected=reasons, objects=rows, anchor_pixels=int(anchor.sum()), anchor_share=aligned_share)
 
 
-def execute(photo, plan_path, out, current_path, left, progress, *, workers=2, attempts=2, review=None):
+def replay_groups(plan: dict, out: Path, earlier: Path) -> dict:
+    """Reuse an earlier run's spot generations (RE-089 variants): no new generation is made.
+
+    A group gets the generation of the earlier group with the same box, else of the earlier group whose
+    generation frame holds this group's whole box (the smallest such frame). The earlier job folder is
+    copied whole (its crop, input and attempts), so the generation is registered against the input it
+    was made from. Groups no earlier frame holds get none.
+    """
+    import shutil
+    earlier_plan = load(earlier / 'plan.json') if (earlier / 'plan.json').exists() else dict(groups=[])
+    frames = []
+    for g in earlier_plan['groups']:
+        job = earlier / g['id'] / 'spot00'
+        if (job / 'crop.json').exists():
+            frames.append((g, job, load(job / 'crop.json')['xyxy']))
+    mapping = {}
+    for g in plan['groups']:
+        job = out / g['id'] / 'spot00'
+        if job.exists():
+            continue
+        x, y, r, b = g['box']
+        same = [f for f in frames if list(f[0]['box']) == [x, y, r, b]]
+        holds = sorted((f for f in frames if f[2][0] <= x and f[2][1] <= y and f[2][2] >= r and f[2][3] >= b),
+                       key=lambda f: (f[2][2] - f[2][0]) * (f[2][3] - f[2][1]))
+        chosen = (same or holds or [None])[0]
+        if chosen is None:
+            mapping[g['id']] = None
+            continue
+        shutil.copytree(chosen[1], job)
+        for stale in job.glob('attempt*/candidate.png'):
+            stale.unlink()
+        dump(job / 'replayed.json', dict(source=str(chosen[1]), source_group=chosen[0]['id'], same_box=bool(same)))
+        mapping[g['id']] = dict(source_group=chosen[0]['id'], same_box=bool(same))
+    return mapping
+
+
+def execute(photo, plan_path, out, current_path, left, progress, *, workers=2, attempts=2, review=None,
+            reference=None, came_back=None, replay=None):
+    """Generate (or reuse), register, screen and paste each group's whole-object repair.
+
+    RE-089: ``reference`` is the image fixtures are pasted back from (the protected things' own source;
+    default the current image), ``came_back(group, box, candidate) -> reason | None`` rejects an attempt
+    that shows a removed object more than the current image does (read against the daylight photo), and
+    ``replay`` is an earlier spotfix folder whose generations are reused (``replay_groups``).
+    """
     started = time.monotonic()
     plan = load(plan_path)
     if plan['photo_sha256'] != sha(photo) or plan['reserved_sha256'] != sha(out / 'reserved.png'):
@@ -380,6 +456,7 @@ def execute(photo, plan_path, out, current_path, left, progress, *, workers=2, a
         raise StageError('clear edited inside the reserved whole-object region; rerun clear')
     veto = load(review) if review else {}
     ranked = list(plan['groups'])
+    replayed = replay_groups(plan, out, Path(replay)) if replay else None
     proposed = {}
     context = np.ones(base.shape[:2], bool)
     units = Units(base.shape[1])
@@ -388,7 +465,9 @@ def execute(photo, plan_path, out, current_path, left, progress, *, workers=2, a
         key = group['id']
         box = group['box']
         pad = max(36, round(.36 * max(box[2] - box[0], box[3] - box[1])))
-        job = clear.spot_job(base, context, box, out / key, 0, units, min_width=260, pad=pad)
+        job = out / key / 'spot00'
+        if not (job / 'replayed.json').exists():
+            job = clear.spot_job(base, context, box, out / key, 0, units, min_width=260, pad=pad)
         frame = load(job / 'crop.json')['xyxy']
         ref = image(job / 'input.png')
         offset = [box[0] - frame[0], box[1] - frame[1]]
@@ -404,7 +483,7 @@ def execute(photo, plan_path, out, current_path, left, progress, *, workers=2, a
                     clear.generate(job, label, prompt)
                 else:
                     guide = ref.copy()
-                    guide[view][core] = np.array([127, 127, 127], np.uint8)
+                    guide[view][core & ~fixture] = np.array([127, 127, 127], np.uint8)   # fixtures are never greyed
                     write(job / 'retry_input.png', guide)
                     c.generate(job, label, prompt=prompt, alternate=job / 'retry_input.png')
             if not dest.exists():
@@ -436,7 +515,8 @@ def execute(photo, plan_path, out, current_path, left, progress, *, workers=2, a
             if isinstance(veto.get('shadow_extension'), dict):
                 extension = traces(veto['shadow_extension'].get(key, []), base.shape[:2])[at(box)]
                 alpha[extension & region & ~fixture] = 255
-            candidate = c.blend(c.blend(src, tile, alpha), src, pasteback)
+            donor = src if reference is None else reference[at(box)]
+            candidate = c.blend(c.blend(src, tile, alpha), donor, pasteback)
             # Source color/shape screen per instance, not just the aggregate.
             parts = []
             for item in group['items']:
@@ -455,6 +535,11 @@ def execute(photo, plan_path, out, current_path, left, progress, *, workers=2, a
             if f'{key}/{label}' in veto:
                 report['accepted'] = False
                 report['rejected'].append(veto[f'{key}/{label}'])
+            if came_back is not None:
+                worse = came_back(group, box, candidate)
+                if worse:
+                    report['accepted'] = False
+                    report['rejected'].append(worse)
             write(dest / 'candidate.png', candidate)
             write_mask(dest / 'alpha.png', alpha > 0)
             return dict(report, p90=fit['p90'], fit=fit, fixture_pixels=int((pasteback > 0).sum()))
@@ -491,12 +576,71 @@ def execute(photo, plan_path, out, current_path, left, progress, *, workers=2, a
     write_mask(out / 'changed.png', changed)
     info = dict(groups=list(result.values()), changed_pixels=int(changed.sum()), changed_outside_envelopes=0,
                 current_sha256=sha(current_path), photo_sha256=sha(photo), seconds=round(time.monotonic() - started, 2))
+    if replayed is not None:
+        info['replayed'] = replayed
+    dump(out / 'spotfix.json', info)
+    return info
+
+
+def group_targets(run: Run, plan: dict) -> list[dict]:
+    """Each spot group as one gate target: the masks stage's own pixels (body and shadow) of its objects."""
+    from ..front import protect
+
+    own = {row['id']: row for row in protect.item_targets(run) + protect.item_targets(run, road=True)}
+    rows = []
+    for g in plan['groups']:
+        x, y, r, b = g['box']
+        foot = np.zeros((b - y, r - x), bool)
+        for item in g['items']:
+            row = own.get(item['id'])
+            if row is None:
+                continue
+            l, t, rr, bb = row['box']
+            L, T, R, B = max(l, x), max(t, y), min(rr, r), min(bb, b)
+            if L < R and T < B:
+                foot[T - y:B - y, L - x:R - x] |= row['mask'][T - t:B - t, L - l:R - l]
+        if foot.any():
+            rows.append(dict(id=g['id'], box=(x, y, r, b), mask=foot, items=[i['id'] for i in g['items']]))
+    return rows
+
+
+def gate_stage(run: Run, out: Path, plan: dict, current_path: Path, info: dict) -> dict:
+    """RE-089 rule 2 on spotfix: a group's repair stays only if it reduced what it was aimed at.
+
+    The target is the group's objects' own mask pixels from the masks stage, read where they visibly show
+    (Targets: owned pixels that differ from the pavement around them and still look like the photo),
+    with protected pixels left out of both readings. A repair that damages protected pixels gives back
+    only their own pixels.
+    """
+    from ..front import protect
+
+    current = image(current_path)
+    edited = image(out / 'spotfixed.png')
+    protected, ref = protect.load_map(run)
+    base = image(run.base)
+    rows = group_targets(run, plan)
+    targets = protect.Targets(base, rows, protected, run.s)
+    aim = None
+    gated, reverted, ledger = protect.gate('spotfix', current, edited, targets=targets, protected=protected, ref=ref,
+                                           s=run.s, aimed=True, aim=aim, per_target=False)
+    if reverted.any():
+        write(out / 'spotfixed.png', gated)
+        changed = np.any(gated != current, axis=2)
+        write_mask(out / 'changed.png', changed)
+        info['changed_pixels'] = int(changed.sum())
+    info['gate'] = {k: v for k, v in protect.write_ledger(out, 'spotfix', ledger, reverted).items() if k != 'rows'}
     dump(out / 'spotfix.json', info)
     return info
 
 
 def stage(run: Run):
+    from ..front import protect
+
     out = run.dir('spotfix')
+    gate_on, protect_on = protect.on(run, protect.GATE), protect.on(run, protect.PROTECT)
+    for stale in ('gate.json', 'gate_rejected.png'):
+        (out / stale).unlink(missing_ok=True)
+    replay = run.options.get('spot_replay')
     if str(run.options.get('judge', '1')) == '0':
         if run.flag('skip_spotfix'):
             return dict(skipped='skip_spotfix=1')
@@ -505,23 +649,69 @@ def stage(run: Run):
         with (out / '.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             current = run.dir('clear') / 'cleared.png'
+            if replay:          # an earlier run's generations are mapped onto this run's groups afresh
+                import shutil
+                for old in out.glob('G[0-9]*'):
+                    shutil.rmtree(old)
             plan = leftovers(run, out)
+            extra = {}
+            if protect_on:
+                # RE-089 rule 1: protected things are pasted back from their own source (the daylight photo
+                # where nothing was removed, the cleared plate inside a removal), and an attempt that shows a
+                # removed object more than the cleared lot does, read against the daylight photo, is rejected.
+                protected, ref = protect.load_map(run)
+                daylight, cleared = image(run.base), image(current)
+                watch = protect.Targets(daylight, protect.item_targets(run), protected, run.s)
+                least = protect.area_px(protect.VIS_MIN, run.s)
+
+                def came_back(group, box, candidate):
+                    ids = {i['id'] for i in group['items']}
+                    trial = cleared.copy()
+                    area = mask(out / group['id'] / 'region.png')
+                    trial[at(box)][area] = candidate[area]
+                    for row in watch.rows:
+                        if row['id'] in ids:
+                            was, now = watch.showing(row, cleared), watch.showing(row, trial)
+                            if now - was > max(least, protect.WORSE * int(row['shows'].sum())):
+                                return f"{row['id']}: shows more of the removed object than the cleared lot ({was} -> {now} px)"
+                    return None
+                extra = dict(reference=ref, came_back=came_back)
             info = execute(current, out / 'plan.json', out, current, lambda: run.left('generation'), run.log,
                            workers=int(run.options.get('spot_workers', 2)),
-                           attempts=1 if run.flag('spot_first_only') else 2, review=run.reuse.get('spot_review'))
+                           attempts=1 if run.flag('spot_first_only') else 2, review=run.reuse.get('spot_review'),
+                           replay=replay, **extra)
+            if gate_on:
+                info = gate_stage(run, out, plan, current, info)
         return dict(route='leftovers', measured=len(plan['measured']), leftovers=sum(r['leftover'] for r in plan['measured']),
                     groups=len(info['groups']), passed=sum(bool(r['selected']) for r in info['groups']),
-                    changed_pixels=info['changed_pixels'])
+                    changed_pixels=info['changed_pixels'], **({'gate_put_back': info['gate']['pixels_put_back']} if gate_on else {}))
     with (out / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         plan = load(out / 'plan.json')
         evidence = run.reuse.get('spot_evidence')
         if plan['evidence_sha256'] != (sha(evidence) if evidence else None):
             raise StageError('spot evidence changed after clear; rerun clear with the same evidence')
-        info = execute(run.base, out / 'plan.json', out, run.dir('clear') / 'cleared.png',
+        current = run.dir('clear') / 'cleared.png'
+        extra = {}
+        if protect_on:
+            # RE-089 rule 1 on the scene-plan route: the protected map joins each group's fixtures and is
+            # pasted back from its own source; the photo here is already the daylight photo.
+            protected, ref = protect.load_map(run)
+            if protected is None:
+                raise StageError('the protected-things map is missing: rerun clear with protect_fixtures on')
+            for g in plan['groups']:
+                x0, y0, x1, y1 = g['box']
+                region = mask(out / g['id'] / 'region.png')
+                fixture = mask(out / g['id'] / 'fixture.png') | (protected[y0:y1, x0:x1] & region)
+                write_mask(out / g['id'] / 'fixture.png', fixture)
+            extra = dict(reference=ref)
+        info = execute(run.base, out / 'plan.json', out, current,
                        lambda: run.left('generation'), run.log, workers=int(run.options.get('spot_workers', 2)),
-                       attempts=1 if run.flag('spot_first_only') else 2, review=run.reuse.get('spot_review'))
-    return dict(groups=len(info['groups']), passed=sum(bool(r['selected']) for r in info['groups']), changed_pixels=info['changed_pixels'])
+                       attempts=1 if run.flag('spot_first_only') else 2, review=run.reuse.get('spot_review'), **extra)
+        if gate_on:
+            info = gate_stage(run, out, plan, current, info)
+    return dict(groups=len(info['groups']), passed=sum(bool(r['selected']) for r in info['groups']), changed_pixels=info['changed_pixels'],
+                **({'gate_put_back': info['gate']['pixels_put_back']} if gate_on else {}))
 
 
 def cli(args):
