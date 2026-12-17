@@ -72,6 +72,7 @@
 ## File Map
 
 - `pipeline/v3/define/`: standalone CPU-only outlines from a native scene box, daylight photo and stored body mask. GrabCut and connected Lab growth return a box-local mask, edge-support confidence and exclusion counts. See [README](pipeline/v3/define/README.md).
+- `pipeline/v3/define/poles.py`: standalone shaft fit from paired photo edges and grouped protection seeds, with optional point-polygon snapping. See [POLES.md](pipeline/v3/define/POLES.md).
 - `pipeline/v3/toolbox/`: Python `Editor` and `replay` (`editor.py`), GIMP/Resynthesizer adapter and donor ring (`heal.py`), CLI (`__main__.py`), synthetic containment tests (including real batch heal), and engine setup in `README.md`.
 - `pipeline/v3/front/tool_edits.py` implements scratch heal recipes and protected-outline daylight restore. `front/finish.py` runs login-backed, native-sector discovery and 1×/4× review after trash; see `pipeline/v3/TOOLS.md` for flags and replay. `front/test_tool_edits.py` tests switch parity, containment, undo and replay.
 
@@ -171,6 +172,8 @@
 - `pipeline/v3/front/`: RE-055 front-half runner. `__main__.py` (stages, `--redo`/`--keep`, `--review`, `--budget`, replay options), `common.py` (run folder, photo-relative `px()`, call receipts and budget), `daylight.py` (general recipe, registration, detail transfer, sky), `masks.py` (detector outlines, remove/keep decisions, temporary-object listing, paint and line ends, shadows, footprint, ground features), `clear.py` (edit region, tile layout, GPT clear, kept-fixture check per tile, keep rules, second looks for objects and for a person's shadow, condition back; RE-082: flat-paint keep rule, shadow tails, flat pads restored, covers only on open pavement, border lines), `test_round1_rules.py` (RE-082 unit tests for the paint, pad, cover, border-line and original-sky rules), `protect.py` (RE-089 protected map, removal targets from the masks stage's own pixels, the stage gate and its ledger), `test_protect.py` (RE-089 tests: protected things through spotfix, gate keeps removals and rejects damage, over-protection guards, switches-off byte checks), `selfcheck.py` (inspector v3 and pair review), `review.py` (independent GPT stage reviewer) and `publish.py` (private review upload). Usage and the rule table are in `pipeline/v3/TOOLS.md`.
 
 ## Last 10 Changes
+
+- RE-096: traced nine seeded Fraser poles. Pole-region overlap with expanded car masks fell from 3,350 to 1,664 pixels, but paint overlap increased and endpoints and hardware were missed. Six Codex vision sessions, zero generations. See shared `RE-096/report.md` and private review `RE-096/`.
 
 - RE-095: a standalone CPU box-outline trial measured Fraser and Baldwin only. The scene archive had ledgers for 4 of 23 photos and none for the 11 stress and holdout photos. The candidate excludes stored bodies plus 3 px but missed fixture detail, especially on Fraser, and was not wired in. See shared `RE-095/report.md` and private review `RE-095/`.
 
@@ -280,6 +283,8 @@
 - `CT-039`: scaffolded the repository with README, STATUS, agent prompts, edit schema, setup guide, `.gitignore`, and bootstrap script for GIMP MCP worker setup.
 
 ## Known Issues
+
+- RE-096: edge agreement is not completeness. The pole trial can trace a short or narrow strip with high confidence, clip actual hardware, and extend into cars at ambiguous endpoints. It is not wired into the protected map.
 
 - RE-094: safe same-material donors were ambiguous on both Fraser second looks. Fixture history does not recover occluded pixels and can reinforce an attachment the protected map misidentified. Finishing remains trial-only; inspect the ledger for timeouts and rejected areas.
 
