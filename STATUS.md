@@ -17,6 +17,8 @@
 
 ## Architecture
 
+- The standalone v3 toolbox makes selection-contained edits on sparse layers. Its heal calls native Resynthesizer in a headless GIMP 2.10 scratch crop; JSONL receipts replay the layer stack and check exact PNG bytes. It is not in the staged runner.
+
 - The overlay-only line magnet aligns whole aerial groups to same-kind drone strokes and native thin-strip evidence, then merges the layers with a whole-zone rule and provenance receipts. Since RE-085 its default merge rule (`merge_rule='join'`) draws an aerial line once on its drone pieces whenever any same-line drone piece is at least `min_piece_ft` long; `merge_rule='split'` keeps the RE-080..RE-084 rule byte for byte. Since RE-086 a row-follow step (`rows.py`, `row_follow`, on by default) runs between the group pose and the join: a group whose lines the drone sees moves as one piece (2+ agreeing seen lines: shift, turn and bounded stretch; 1 seen line: shift within the cap), refused by `paint_loss` on the magnet's own paint score; joined lines in a moved row fine-tune only within 0.25 ft / 2°. `row_follow=False` reproduces RE-085 byte for byte. Since RE-087 `join_angle='row'` (default) keeps a joined line whose group has row-mates on its group's pose angle (the RE-080 pose, or the RE-086 row pose), with its drone pieces setting only its offset (length-weighted, `merge.at_angle`); a line alone in its group keeps the drone angle; `join_angle='drone'` reproduces RE-086 byte for byte. `python -m pipeline.v3.lines.natural magnet` turns a magnet `result.json` into natural-renderer marks at the overlay's own geometry, coloured from the photo (RE-067 labeller + RE-084 rule B with a measured palette and measured neutral colour).
 
 - An anchored camera correction can run before the magnet. It measures aerial-to-drone offsets only on paint visible in both views, fits a local displacement that fades to zero away from those anchors, keeps it only where held-out anchors improve, and moves selected aerial groups rigidly. The magnet code and settings stay unchanged.
@@ -68,6 +70,8 @@
 - The drone-only sector replay gives a cold Codex session each rectified crop and an oblique view of the same drone exposure. A separate parent comparison uses placed aerial geometry and the strip detector to audit matches without merging either trace.
 
 ## File Map
+
+- `pipeline/v3/toolbox/`: Python `Editor` and `replay` (`editor.py`), GIMP/Resynthesizer adapter and donor ring (`heal.py`), CLI (`__main__.py`), synthetic containment tests (including real batch heal), and engine setup in `README.md`.
 
 - `pipeline/v3/lines/loop/frames.py`: plans the fewest overlapping frames at a target scale and orientation for an outline, minus an already covered area with an overlap strip; cuts frames from a georeferenced capture. `test_frames.py` covers it.
 
@@ -166,6 +170,8 @@
 
 ## Last 10 Changes
 
+- RE-093: added the masked toolbox and tested 8 local edits on two frozen starts. Both native PNGs rebuilt byte for byte with zero changes outside the selections. One fresh Claude Code Opus 5.5 reviewer preferred 7 spots in both orders; sign colour was order-dependent. See shared `RE-093/report.md` and private review `RE-093/`.
+
 - RE-089: added `pipeline/v3/front/protect.py`, a per-photo protected map (standing lines, attachments, ground edges that the cleared plate shows at the same pixel, the clear's keep, covers and drains; written to `04-clear/protected*.png`) and two run options, on by default: `protect_fixtures` (spotfix leaves protected pixels out of leftovers and pastes them back; condition stacks them last) and `stage_gate` (clear, spotfix, condition, zone 2 and trash keep a change area by area only if the target's own mask pixels show at least 10% less and protected damage stays within 5% / 40 px @5280; per-stage `gate.json`). Both 0 gives the old bytes (checked on 11 photos). Rules frozen on 7 stress photos before 4 test photos ran. With both on, protected damage is 0 on all 13 photos and nothing removed came back; blind check: 5 better, 3 same, 2 worse, 1 split. By the standing regression neither rule counts yet (each makes a spot worse on one regression photo). `front/test_protect.py`: 12 tests. See shared `RE-089/report.md`; pictures in private `RE-089/`.
 
 - RE-091: added `pipeline/v3/finder/`, an independent report-only damage finder. It compares an original with its final across the whole frame (no pipeline masks, no answer key) and lists lost, invented, smeared, halo and left-behind findings, with ranked contact sheets, stage attribution and an optional cold GPT vision review (at most 2 sessions per photo). Settings were calibrated on planted faults in 3 practice photos (17/20 caught; 5/29 harmless edits flagged medium/high) and frozen before 11 held-out photos ran once. On all 17 photos, the medium/high findings covered 24 of the 46 key items present. Of 610 findings judged by their crops, 197 were real (104 not in the key) and 413 were false alarms. It missed every Fraser glow item, and flagged 10 Fraser must-not-flag items. `score.py` is the separate scorer that reads the key. See shared `RE-091/report.md`; sheets are in private `RE-091/`.
@@ -183,9 +189,6 @@
 - RE-082: Round 1 general fixes on 6 practice and 4 untouched test photos. Fix 1 (run setup: budget 24, RE-081 daylight replayed, spotfix on the `judge=0` route, road vehicles to zone 2, three front jobs) kept. Fix 2 (paint all-or-nothing in `front/masks.py` and its keep, pad, cover and border-line side in `front/clear.py`) was kept after two reworks. Fix 3 (sky decided from the original photo, `finish_v2.original_sky`) was dropped as the default after two reworks: it is now `--option sky_from=original` only. Two zero-generation follow-ups came out of the practice grades: a pad that casts its own shadow or is a dark stain inside a removed car's shadow reach is not pasted back, and a feature paste that does not bring the feature back is withdrawn. Blind grade on the finals, by fresh Claude Code (Opus 5.5) workflow subagents: RE-082 preferred on 8 of 10 photos (RE-081 on DG Detroit and Hoover). Hoover, Glencoe and FD still have spots that are visibly worse than RE-081 (see Known Issues). See shared `RE-082/report.md` and private `RE-082/`.
 
 - RE-084: added `pipeline/v3/lines/anchored/`, a guarded local camera correction (59 anchors on paint seen in both views; 5 of 8 areas passed the held-out guard). It also finishes the Fraser west-lot aerial: a focused retrace of handicap, curved and sign zones, review rules A/B/C, and per-row colour. The unchanged magnet ran on three inputs: camera fix alone, aerial fix alone, and both. The camera fix removed f0/G-top's 4 ft cap hit and the full 3° row turn. It cut west-lot undrawn paint by 560 cells, but added 3 doubles and 1 shallow crossing, and held-out after the magnet went from 0.166 to 0.171 ft. The aerial fix put the curved apron on its painted hatch. The blind check tied in all 4 sectors. On Baldwin and Footlocker the correction did nothing (too few anchors). See shared `RE-084/report.md` and private `RE-084/`.
-
-- RE-083: traced the Fraser west lot (the part outside RE-067's screenshot) from two new v22-scale Google frames with RE-067's chain, merged it with the frozen RE-067 trace, and reran the unchanged RE-080 magnet. West-lot held-out distance improved from 0.228 to 0.166 ft; undrawn paint, bare share and doubles stayed about level. The blind check tied in all four sectors. See shared `RE-083/report.md` and private `RE-083/`.
-
 
 
 ## Earlier sector experiments
@@ -206,6 +209,8 @@
 - RE-057: added `python -m pipeline.v3.lines finish`, one command that puts parking lines on the clean slab and checks them sector by sector (visibility map, each line measured on its own, striped areas measured from photo paint, numeric checks, planted mistakes, two-of-three independent reviewer votes, fresh and worn paint). Ran on Fraser and, unchanged, on Baldwin Commons. Fraser 5 of 15 sectors passed, Baldwin 1 of 9; the 220-call reviewer budget was used up. The `loop` command now also writes its lines as a layer and a marks list, stripes every piece of a zone, and has `--replay`. See the private `RE-057/report.md`.
 
 ## Earlier Changes
+
+- RE-083: traced the Fraser west lot (the part outside RE-067's screenshot) from two new v22-scale Google frames with RE-067's chain, merged it with the frozen RE-067 trace, and reran the unchanged RE-080 magnet. West-lot held-out distance improved from 0.228 to 0.166 ft; undrawn paint, bare share and doubles stayed about level. The blind check tied in all four sectors. See shared `RE-083/report.md` and private `RE-083/`.
 
 - RE-081: measured stages 1–6 on all 23 Pattah photos without changing the pipeline. Twenty-one reached self-check; every photo received a blind grade. See shared `RE-081/report.md` for the ranked weaknesses and private review pictures.
 
@@ -270,6 +275,8 @@
 - `CT-039`: scaffolded the repository with README, STATUS, agent prompts, edit schema, setup guide, `.gitignore`, and bootstrap script for GIMP MCP worker setup.
 
 ## Known Issues
+
+- RE-093: same-surface healing needs a donor mask chosen by the operator. A heal can still leave a visible patch edge inside the selection; check next to walls, pavement joints and paint at 4×. History brush requires a registered source and can only recover visible source pixels. For verified replay keep the same inputs and runtime; rebuild the plugin with threading off as documented.
 
 - RE-089: the protected map's keep part (the clear's keep) holds things that are not permanent (stall-paint pieces, a grey patch, the top of a feather flag); rule 1 lays them last over spot repairs that had painted them out, and rule 2 refuses repairs that paint over them. Attachments catch stall paint, car pieces and car shadow touching a pole when the masks missed them. These are the worse spots on 2 test photos and the regression photo that keeps both rules from counting. Three narrower attachment rules were tried and dropped because each also dropped a real thing (sign plates, a sign panel). Rule 1 alone can let through a spot repair that fails without it. On the judge=1 route, spot groups whose items have no mask ids are not gated.
 
