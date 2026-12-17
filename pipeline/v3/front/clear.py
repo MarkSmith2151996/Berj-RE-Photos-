@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 import shutil
+from subprocess import TimeoutExpired
 
 import cv2 as cv
 import numpy as np
@@ -334,13 +335,23 @@ def second_look(run: Run, folder: Path, base: np.ndarray, plate: np.ndarray, cov
     limit = int(run.options.get('clear_second_looks', 3))
     shown = np.where((m['edit'] & covered)[..., None], plate, base)      # what the first pass left
     seen = ~dilate(m['kept_objects'], px(4, s, 3))
+    healing = run.options.get('second_look_tool') == 'heal'
+    if healing and found:
+        from .tool_edits import heal, surface
+        early = folder / 'second-look-toolbox'
+        keep, _ = consensus_keep(base, plate, m, s)
+        protect.build(run, preview=(early, base, shown, keep & covered))
+        fixed_things = mask(early / 'protected.png')
+        locked = fixed_things | dilate(m['paint'], px(3, s, 1)) | ~seen
+        removals = protect.removed_area(run, m)
+        targets = protect.item_targets(run)
     reports = []
     for item, kept, pieces, *rest in found:
         shadow = rest[0] if rest else None
         report = dict(id=item['id'], cls=item['cls'], box=item['box'], applied=False,
                       **({'structure_kept': round(kept, 3)} if shadow is None else {'shadow_kept': round(kept, 3)}))
         reports.append(report)
-        if sum('job' in r for r in reports) >= limit:
+        if sum('job' in r or r.get('route') == 'heal' for r in reports) >= limit:
             report['skipped'] = 'second-look limit reached'
             continue
         body = np.zeros(shape, np.uint8)
@@ -352,6 +363,43 @@ def second_look(run: Run, folder: Path, base: np.ndarray, plate: np.ndarray, cov
         else:
             target = dilate((body > 0) | shadow, max(px(4, s, 3) + edge, item.get('grow_px', 0) + 2)) & m['edit'] & covered
             view = np.where(target[..., None], base, shown)
+        if healing:
+            # The still-visible object under repair is the only removal footprint we may write.
+            own = (body > 0) | (shadow if shadow is not None else False)
+            other = np.zeros(shape, bool)
+            gate_rows = []
+            for row in targets:
+                if row['id'] == item['id']:
+                    gate_rows.append(row)
+                else:
+                    l, t, r, b = row['box']
+                    other[t:b, l:r] |= row['mask']
+            selection = target & ~locked & ~other & (~removals | own)
+            ring = px(96, s, 24)
+            report['route'] = 'gpt_fallback'
+            try:
+                donors, material = surface(m, selection, locked | removals | dilate(target, 2), ring)
+                trial, count = heal(early / str(item['id']), plate, selection, donors, ring)
+                after = structure_kept(base, trial, m['edit'], pieces)
+                shadow_after = shadow_kept(base, trial, shadow, size) if shadow is not None else None
+                improved = (after is not None and after < kept) if shadow is None else (
+                    shadow_after is not None and shadow_after < kept and (after is None or after < STILL_THERE))
+                report['heal_trial'] = dict(material=material, changed=count, structure_kept_after=after,
+                                            shadow_kept_after=shadow_after)
+                if not count or not improved:
+                    raise ValueError('heal failed existing leftover check')
+                if protect.on(run, protect.GATE):
+                    _, reverted, rows = protect.gate('second look', plate, trial,
+                        targets=protect.Targets(base, gate_rows, fixed_things, s),
+                        protected=fixed_things, ref=base, s=s, aimed=True)
+                    if reverted.any():
+                        report['heal_trial']['gate'] = rows
+                        raise ValueError('heal rejected by stage gate')
+                plate[selection] = trial[selection]
+                report.update(route='heal', applied=True)
+                continue
+            except (ValueError, RuntimeError, OSError, cv.error, TimeoutExpired) as error:
+                report['heal_fallback'] = f'{type(error).__name__}: {error}'
         width = max(4 * max(x1 - x0, y1 - y0), first_width // 3)
         cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
         box = (cx - width // 2, cy - width * 3 // 8, cx + width // 2, cy + width * 3 // 8)
@@ -1037,6 +1085,13 @@ def condition(run: Run) -> dict:
         # RE-089 rule 1: permanent things go on top last, from the best earlier stage that had them whole.
         stack.add('Protected - permanent things', ref, protected.astype(np.uint8) * 255)
         rules['protected_layer_px'] = int(protected.sum())
+    if run.options.get('fixture_restore') == 'toolbox':
+        from .tool_edits import restore
+        if not (gate_on or protect_on):
+            protect.build(run)
+            protected, _ = protect.load_map(run)
+        rules['fixture_restore'] = restore(run, folder, stack, base, protected, protect.removed_area(run, m),
+                                           dilate(m['paint'], px(3, s, 1)))
     write(folder / 'master.png', stack.frame)
     changed = np.any(base != stack.frame, axis=2)
     colours = dict(cracks=(230, 80, 230), joints=(255, 220, 35), patches=(35, 35, 250), stains=(20, 165, 255), puddles=(255, 125, 20))

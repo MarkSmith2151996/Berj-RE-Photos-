@@ -5,6 +5,7 @@ import argparse
 from dataclasses import asdict, dataclass
 from pathlib import Path
 import re
+from subprocess import TimeoutExpired
 
 import cv2 as cv
 import numpy as np
@@ -182,6 +183,18 @@ def run(a):
     else:
         protect = np.zeros(zones.shape, bool)
     base_allowed = (zones == 2) & ~protect
+    use_heal = getattr(a, 'trash_fill', 'copy') == 'heal'
+    heal_lock = protect.copy() if use_heal else None
+    if use_heal and getattr(a, 'protected_run', None):
+        from . import protect as rules
+        p = a.protected_run
+        # A per-photo prepared paint/joint lock remains authoritative. Augment it with
+        # front paint and kept-object masks; the stage gate still guards fixture pieces.
+        for name in ('paint', 'kept_objects'):
+            heal_lock |= mask(p / '03-masks' / f'{name}.png')
+        protected, _ = rules.load_map(p)
+        if protected is not None:
+            heal_lock |= protected
     a.out.mkdir(parents=True, exist_ok=True)
     current = src.copy()
     applied = np.zeros(zones.shape, bool)
@@ -195,6 +208,8 @@ def run(a):
         if route == 'hold':
             continue
         allowed = base_allowed & ~applied
+        if use_heal and route == 'copy':
+            allowed &= ~heal_lock
         region = box_slice(box)
         local_allowed = allowed[region]
         if not local_allowed.any():
@@ -204,7 +219,11 @@ def run(a):
         folder = a.out/ident
         folder.mkdir(exist_ok=True)
         try:
-            if route == 'copy':
+            if route == 'copy' and use_heal:
+                from .tool_edits import trash_heal
+                proposals = [trash_heal(a, row, folder, current, occupied, allowed,
+                                        heal_lock | applied | (zones != 2))]
+            elif route == 'copy':
                 ranked, errors = copy_trials(src, box, occupied, allowed, s)
                 record['ranking'] = [ranking for _, _, ranking in ranked]
                 record['copy_errors'] = errors
@@ -243,14 +262,14 @@ def run(a):
                     raise ValueError('No usable audited whole-object road donor')
             else:
                 raise ValueError(f'Unknown route {route}')
-        except (OSError, ValueError, KeyError, cv.error) as exc:
+        except (OSError, ValueError, RuntimeError, TimeoutExpired, KeyError, cv.error) as exc:
             record['reason'] = f'{type(exc).__name__}: {exc}'
             continue
         before = current[region].copy()
         for i, (patch, details) in enumerate(proposals, 1):
             attempt = dict(number=i, **details)
             record['attempts'].append(attempt)
-            if route == 'copy':
+            if route == 'copy' and not use_heal:
                 # A padded occupancy mask makes the rolloff reach the edge of the box without changing pixels outside it.
                 rim = s.copy_expand + max(1, int(np.ceil(3*s.feather)))
                 core = np.pad(np.ones(local_allowed.shape, np.float32), rim)
@@ -320,6 +339,7 @@ def main():
     p.add_argument('--protect', type=Path)
     p.add_argument('--settings', type=Path, help='JSON overrides for the named Settings fields')
     p.add_argument('--model')
+    p.add_argument('--trash-fill', choices=('copy', 'heal'), default='copy')
     p.add_argument('--vision-limit', type=int, default=60)
     p.add_argument('--stage-gate', type=int, choices=(0, 1), default=1,
                    help='RE-089 rule 2: throw out a removal that does not take its target away or damages protected things')

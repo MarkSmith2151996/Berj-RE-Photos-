@@ -179,15 +179,19 @@ def removed_area(run: Run, m: dict) -> np.ndarray:
     return np.isin(body, ids) | np.isin(shadow, ids) | m['envelope']
 
 
-def build(run: Run) -> dict:
+def build(run: Run, *, preview=None) -> dict:
     """Build the protected-things map from the daylight photo (and, inside removals, the cleared plate)."""
     from pipeline.v3.cleanslate.ground_features import component
     from .clear import FEATURE_BUSY, regions, ring_busy
 
     folder, masks = run.dir('clear'), run.dir('masks')
-    base, plate = image(run.base), image(folder / 'plate.png')
+    if preview is None:
+        base, plate = image(run.base), image(folder / 'plate.png')
+    else:
+        folder, base, plate, early_keep = preview
+        folder.mkdir(parents=True, exist_ok=True)
     s = run.s
-    m = regions(run)
+    m = regions(run, late=preview is None)
     shape = base.shape[:2]
     removed = removed_area(run, m)
     hard = dilate(removed, px(2, s, 1))              # photo pixels are never the source in here
@@ -276,7 +280,7 @@ def build(run: Run) -> dict:
     # The clear's coloured fixture list is not used on its own: it carries paint pieces the clear chose
     # not to keep (it and the condition stage redraw paint), and protecting those leaves stray flecks.
     keep_path = folder / 'keep.png'
-    keep = mask(keep_path) if keep_path.exists() else np.zeros(shape, bool)
+    keep = early_keep if preview is not None else mask(keep_path) if keep_path.exists() else np.zeros(shape, bool)
     covers = np.zeros(shape, bool)
     busy_base = m['paint'] | m['envelope']
     lighter = masks / 'lighter.png'

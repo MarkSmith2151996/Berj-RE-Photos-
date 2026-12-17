@@ -17,7 +17,7 @@
 
 ## Architecture
 
-- The standalone v3 toolbox makes selection-contained edits on sparse layers. Its heal calls native Resynthesizer in a headless GIMP 2.10 scratch crop; JSONL receipts replay the layer stack and check exact PNG bytes. It is not in the staged runner.
+- The v3 toolbox makes selection-contained edits on sparse layers. Its heal calls native Resynthesizer in a headless GIMP 2.10 scratch crop; JSONL receipts replay the layer stack and check exact PNG bytes. The front runner and trash can opt into masked edits, and an optional standalone `front.finish` follows trash.
 
 - The overlay-only line magnet aligns whole aerial groups to same-kind drone strokes and native thin-strip evidence, then merges the layers with a whole-zone rule and provenance receipts. Since RE-085 its default merge rule (`merge_rule='join'`) draws an aerial line once on its drone pieces whenever any same-line drone piece is at least `min_piece_ft` long; `merge_rule='split'` keeps the RE-080..RE-084 rule byte for byte. Since RE-086 a row-follow step (`rows.py`, `row_follow`, on by default) runs between the group pose and the join: a group whose lines the drone sees moves as one piece (2+ agreeing seen lines: shift, turn and bounded stretch; 1 seen line: shift within the cap), refused by `paint_loss` on the magnet's own paint score; joined lines in a moved row fine-tune only within 0.25 ft / 2°. `row_follow=False` reproduces RE-085 byte for byte. Since RE-087 `join_angle='row'` (default) keeps a joined line whose group has row-mates on its group's pose angle (the RE-080 pose, or the RE-086 row pose), with its drone pieces setting only its offset (length-weighted, `merge.at_angle`); a line alone in its group keeps the drone angle; `join_angle='drone'` reproduces RE-086 byte for byte. `python -m pipeline.v3.lines.natural magnet` turns a magnet `result.json` into natural-renderer marks at the overlay's own geometry, coloured from the photo (RE-067 labeller + RE-084 rule B with a measured palette and measured neutral colour).
 
@@ -72,6 +72,7 @@
 ## File Map
 
 - `pipeline/v3/toolbox/`: Python `Editor` and `replay` (`editor.py`), GIMP/Resynthesizer adapter and donor ring (`heal.py`), CLI (`__main__.py`), synthetic containment tests (including real batch heal), and engine setup in `README.md`.
+- `pipeline/v3/front/tool_edits.py` implements scratch heal recipes and protected-outline daylight restore. `front/finish.py` runs login-backed, native-sector discovery and 1×/4× review after trash; see `pipeline/v3/TOOLS.md` for flags and replay. `front/test_tool_edits.py` tests switch parity, containment, undo and replay.
 
 - `pipeline/v3/lines/loop/frames.py`: plans the fewest overlapping frames at a target scale and orientation for an outline, minus an already covered area with an overlap strip; cuts frames from a georeferenced capture. `test_frames.py` covers it.
 
@@ -170,6 +171,8 @@
 
 ## Last 10 Changes
 
+- RE-094: added four off-by-default toolbox switches for second looks, fixture restore, trash fill and finishing. Both Fraser second looks fell back to the stored GPT tiles; the resulting clear matched the baseline byte for byte. See shared `RE-094/report.md` and private review `RE-094/`.
+
 - RE-093: added the masked toolbox and tested 8 local edits on two frozen starts. Both native PNGs rebuilt byte for byte with zero changes outside the selections. One fresh Claude Code Opus 5.5 reviewer preferred 7 spots in both orders; sign colour was order-dependent. See shared `RE-093/report.md` and private review `RE-093/`.
 
 - RE-089: added `pipeline/v3/front/protect.py`, a per-photo protected map (standing lines, attachments, ground edges that the cleared plate shows at the same pixel, the clear's keep, covers and drains; written to `04-clear/protected*.png`) and two run options, on by default: `protect_fixtures` (spotfix leaves protected pixels out of leftovers and pastes them back; condition stacks them last) and `stage_gate` (clear, spotfix, condition, zone 2 and trash keep a change area by area only if the target's own mask pixels show at least 10% less and protected damage stays within 5% / 40 px @5280; per-stage `gate.json`). Both 0 gives the old bytes (checked on 11 photos). Rules frozen on 7 stress photos before 4 test photos ran. With both on, protected damage is 0 on all 13 photos and nothing removed came back; blind check: 5 better, 3 same, 2 worse, 1 split. By the standing regression neither rule counts yet (each makes a spot worse on one regression photo). `front/test_protect.py`: 12 tests. See shared `RE-089/report.md`; pictures in private `RE-089/`.
@@ -189,7 +192,6 @@
 - RE-082: Round 1 general fixes on 6 practice and 4 untouched test photos. Fix 1 (run setup: budget 24, RE-081 daylight replayed, spotfix on the `judge=0` route, road vehicles to zone 2, three front jobs) kept. Fix 2 (paint all-or-nothing in `front/masks.py` and its keep, pad, cover and border-line side in `front/clear.py`) was kept after two reworks. Fix 3 (sky decided from the original photo, `finish_v2.original_sky`) was dropped as the default after two reworks: it is now `--option sky_from=original` only. Two zero-generation follow-ups came out of the practice grades: a pad that casts its own shadow or is a dark stain inside a removed car's shadow reach is not pasted back, and a feature paste that does not bring the feature back is withdrawn. Blind grade on the finals, by fresh Claude Code (Opus 5.5) workflow subagents: RE-082 preferred on 8 of 10 photos (RE-081 on DG Detroit and Hoover). Hoover, Glencoe and FD still have spots that are visibly worse than RE-081 (see Known Issues). See shared `RE-082/report.md` and private `RE-082/`.
 
 - RE-084: added `pipeline/v3/lines/anchored/`, a guarded local camera correction (59 anchors on paint seen in both views; 5 of 8 areas passed the held-out guard). It also finishes the Fraser west-lot aerial: a focused retrace of handicap, curved and sign zones, review rules A/B/C, and per-row colour. The unchanged magnet ran on three inputs: camera fix alone, aerial fix alone, and both. The camera fix removed f0/G-top's 4 ft cap hit and the full 3° row turn. It cut west-lot undrawn paint by 560 cells, but added 3 doubles and 1 shallow crossing, and held-out after the magnet went from 0.166 to 0.171 ft. The aerial fix put the curved apron on its painted hatch. The blind check tied in all 4 sectors. On Baldwin and Footlocker the correction did nothing (too few anchors). See shared `RE-084/report.md` and private `RE-084/`.
-
 
 ## Earlier sector experiments
 
@@ -275,6 +277,8 @@
 - `CT-039`: scaffolded the repository with README, STATUS, agent prompts, edit schema, setup guide, `.gitignore`, and bootstrap script for GIMP MCP worker setup.
 
 ## Known Issues
+
+- RE-094: safe same-material donors were ambiguous on both Fraser second looks. Fixture history does not recover occluded pixels and can reinforce an attachment the protected map misidentified. Finishing remains trial-only; inspect the ledger for timeouts and rejected areas.
 
 - RE-093: same-surface healing needs a donor mask chosen by the operator. A heal can still leave a visible patch edge inside the selection; check next to walls, pavement joints and paint at 4×. History brush requires a registered source and can only recover visible source pixels. For verified replay keep the same inputs and runtime; rebuild the plugin with threading off as documented.
 
