@@ -56,18 +56,96 @@ def pavement_mask(lot, extra=None):
 
 
 def render(slab_path, marks, ground, lot, out, objects=None, wires=None, extra_pavement=None, worn=True,
-           frame=None, name='render', preview=2048, log=print):
-    """Draw `marks` on the slab. objects/wires: float32 0-1 alpha (on top of paint). Writes files under `out`."""
+           frame=None, name='render', preview=2048, log=print, look=None, photo=None, cls_map=None,
+           pavement_ground=False):
+    """Draw `marks` on the slab. objects/wires: float32 0-1 alpha (on top of paint). Writes files under `out`.
+
+    look: a `visibility.Look` (preset and visibility switch). None keeps the RE-087 renderer: `worn` picks its worn
+    or flat look. With visibility on, `photo` (the raw photo, BGR, same frame) is where the real paint's contrast is
+    measured for the distance compensation, and `cls_map` (slab class map, optional) keeps samples off vehicles,
+    shadows, temporary objects and fixtures.
+
+    pavement_ground (RE-090 switch): the paint may go on the lot outline plus the class map's ground classes plus open
+    pavement beyond them under the placed marks (`surface`), instead of the lot outline only; needs `photo` and
+    `cls_map`. The lot outline stays the reference for light and for the visibility measurements, so the switch only
+    changes where paint may show. Refused mark pieces are written to `{name}_refused.json`."""
+    from . import visibility as vis
+    lk = look or vis.look('worn' if worn else 'fresh', visibility=False)
     out = Path(out); out.mkdir(parents=True, exist_ok=True)
     slab = cv.imread(str(slab_path)); shape = slab.shape
     pav = pavement_mask(lot, extra_pavement)
     frame = frame or Frame.around(ground, pav, .05)
-    log(f'sheet {frame.w}x{frame.h} px at {frame.res:.3f} ft/px')
-    al = sheet.alphas(frame, ground, marks, shape, worn=worn)
+    log(f'sheet {frame.w}x{frame.h} px at {frame.res:.3f} ft/px; look {lk.meta()}')
+    receipt = dict(look=lk.meta())
     keep = cv.GaussianBlur(pav.astype(np.float32), (0, 0), .7)
     if objects is not None: keep *= 1 - np.clip(objects, 0, 1)
     if wires is not None: keep *= 1 - np.clip(wires, 0, 1)
-    res, lay = paint.compose(slab, al, keep, pav)
+    min_px = ppf = ground_bands = None
+    if lk.visibility:
+        if lk.compensate and photo is None:
+            raise ValueError('visibility on needs the raw photo (contrast compensation is measured on its paint)')
+        lo, hi = ground.ppf_map(shape); ppf = np.sqrt(lo * hi); del lo, hi
+        ground_bands = vis.edge_softness(cv.cvtColor(slab, cv.COLOR_BGR2GRAY), pav, ppf)
+        min_px = vis.min_width_px(ground_bands, lk.width_scale)
+        receipt['min_width'] = dict(rule='width_scale x 2.355 x measured photo blur sigma, by ground resolution',
+                                    width_scale=lk.width_scale,
+                                    table=[(round(b['ppf_mid'], 2), round(float(min_px(b['ppf_mid'])), 2)) for b in ground_bands])
+        log(f"minimum photo width by ground resolution: {receipt['min_width']['table']}")
+    if lk.visibility and lk.once:
+        marks, receipt['once'] = vis.once(marks)
+        log(f"each line once: {len(receipt['once']['pairs'])} doubled pairs, {len(receipt['once']['merged'])} marks trimmed")
+    stats = {}
+    al = sheet.alphas(frame, ground, marks, shape, look=lk, stats=stats, min_px=min_px)
+    if stats:
+        receipt['min_width'].update({k: round(v, 2) if isinstance(v, float) else v for k, v in stats.items()})
+    if pavement_ground:
+        if photo is None or cls_map is None:
+            raise ValueError('pavement_ground needs the raw photo and the slab class map')
+        from . import surface
+        footprint = np.clip(sum(al.values()), 0, 1) > .02 if al else np.zeros(shape[:2], bool)
+        lo, hi = ground.ppf_map(shape); gppf = np.sqrt(lo * hi); del lo, hi
+        base = surface.base_ground(lot, cls_map) | pav
+        gmask, ginfo, gkind = surface.extend(footprint, base, photo, cls_map, gppf, objects, wires)
+        keep = cv.GaussianBlur(gmask.astype(np.float32), (0, 0), .7)
+        if objects is not None: keep *= 1 - np.clip(objects, 0, 1)
+        if wires is not None: keep *= 1 - np.clip(wires, 0, 1)
+        rows = surface.refused(marks, ground, gmask, shape, objects, wires, gkind)
+        receipt['pavement_ground'] = surface.summary(rows, ginfo)
+        (out / f'{name}_refused.json').write_text(json.dumps(dict(summary=receipt['pavement_ground'], rows=rows), indent=1))
+        log(f"pavement_ground: +{ginfo['kept']} px of ground beyond the lot; refused pieces {receipt['pavement_ground']['by_reason']}")
+        del footprint, gppf, gkind
+    gain = None
+    if lk.visibility:
+        if lk.soften and al:
+            cover = np.clip(sum(al.values()), 0, 1)
+            paint_bands = vis.edge_softness(cover * 255., pav, ppf)
+            table = vis.added_blur(ground_bands, paint_bands)
+            sig = vis.sigma_map(ppf, table)
+            al = {c: vis.soften(a, sig) for c, a in al.items()}
+            receipt['softness'] = dict(photo=ground_bands, paint=paint_bands, added=table)
+            log(f'softness: photo {[(round(b["ppf_mid"], 1), b["sigma_px"] and round(b["sigma_px"], 2)) for b in ground_bands]}'
+                f' paint {[(round(b["ppf_mid"], 1), b["sigma_px"] and round(b["sigma_px"], 2)) for b in paint_bands]} added {[(round(a, 1), round(b, 2)) for a, b in table]}')
+            del cover, sig
+        table = []
+        if lk.compensate:
+            pre, _ = paint.compose(slab, al, keep, pav, opacity=lk.opacity)
+            smp = vis.contrast_samples(marks, ground, shape)
+            valid = pav & (keep > .9)
+            if cls_map is not None:
+                from ...slab.common import CODE
+                valid &= ~np.isin(cls_map, [CODE[c] for c in ('vehicle', 'shadow', 'temporary', 'fixture', 'wire')])
+            blur = vis.sigma_map(smp['ppf'][None], [(b['ppf_mid'], b['sigma_px']) for b in ground_bands if b['sigma_px']])[0]
+            pc = vis.contrast_at(photo, smp, blur, valid)
+            rc = vis.contrast_at(pre, smp, blur, valid)
+            band = vis.bands_of(smp['ppf'], ground_bands)
+            table, comp = vis.compensation(pc, rc, band, ground_bands, lk.max_lift)
+            receipt['compensation'] = dict(comp, table=table, samples=int(len(pc)))
+            log(f'distance compensation: {[(round(a, 1), round(b, 2)) for a, b in table]}')
+            del pre
+        gain = vis.gain_map(ppf, table, lk.boost)
+        receipt['contrast'] = dict(boost=lk.boost, max_lift=lk.max_lift)
+        del ppf
+    res, lay = paint.compose(slab, al, keep, pav, opacity=lk.opacity, gain=gain)
     cv.imwrite(str(out / f'{name}.png'), res, [cv.IMWRITE_PNG_COMPRESSION, 3])
     s = preview / shape[1]
     cv.imwrite(str(out / f'{name}_{preview}.jpg'), cv.resize(res, None, fx=s, fy=s, interpolation=cv.INTER_AREA), [cv.IMWRITE_JPEG_QUALITY, 92])
@@ -78,5 +156,8 @@ def render(slab_path, marks, ground, lot, out, objects=None, wires=None, extra_p
         rgba = np.dstack([slab, (np.clip(a, 0, 1) * 255).round().astype(np.uint8)])
         cv.imwrite(str(out / f'{name}_{nm}_layer.png'), rgba, [cv.IMWRITE_PNG_COMPRESSION, 3])
         layers.append(dict(name=nm, path=f'{name}_{nm}_layer.png'))
-    (out / f'{name}_layers.json').write_text(json.dumps(dict(order='bottom to top', layers=layers, sheet=frame.meta()), indent=1))
+    doc = dict(order='bottom to top', layers=layers, sheet=frame.meta())
+    if look is not None or pavement_ground:
+        doc['render'] = receipt
+    (out / f'{name}_layers.json').write_text(json.dumps(doc, indent=1, default=lambda o: o.tolist() if hasattr(o, 'tolist') else str(o)))
     return res, al

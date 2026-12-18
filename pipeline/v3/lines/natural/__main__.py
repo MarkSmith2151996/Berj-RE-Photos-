@@ -9,6 +9,8 @@
   lengths   stall-line lengths walked out on the top-down drone view
   review    region crops (original boosted / top-down drone / result) for the independent reviewer
   magnet    a magnet result.json -> ground-foot marks, coloured from the photo (one colour per row)
+  stray     stray-stroke check of a magnet overlay (five checks per short or unattached mark) and, with --apply, the
+            cleaned marks copy (RE-090 switch stray_cleanup)
 """
 import argparse
 import json
@@ -19,7 +21,8 @@ import numpy as np
 
 
 MODULES = {'topdown': 'topdown', 'objects': 'standing', 'slabfix': 'slabfix', 'zones': 'zones',
-           'lengths': 'lengths', 'ada': 'ada', 'arrows': 'arrows', 'review': 'review', 'magnet': 'magnet'}
+           'lengths': 'lengths', 'ada': 'ada', 'arrows': 'arrows', 'review': 'review', 'magnet': 'magnet',
+           'stray': 'stray'}
 
 
 def main(argv=None):
@@ -41,8 +44,22 @@ def main(argv=None):
     r.add_argument('--extra-pavement', type=Path, help='mask of visible drone paint that counts as pavement')
     r.add_argument('--paint-pavement', type=Path, help='photo paint detection (topdown det_photo.png): pieces continuing from '
                    'the lot over asphalt-looking ground count as pavement (checked against --map)')
-    r.add_argument('--map', type=Path, help='slab class map for --paint-pavement')
-    r.add_argument('--flat', action='store_true', help='no wear'); r.add_argument('--name', default='render')
+    r.add_argument('--map', type=Path, help='slab class map for --paint-pavement, and (visibility on) to keep contrast '
+                   'samples off vehicles, shadows, temporary objects and fixtures')
+    r.add_argument('--photo', type=Path, help='the raw photo in the slab frame (visibility on: real paint contrast by '
+                   'distance, for the contrast compensation)')
+    r.add_argument('--preset', choices=('fresh', 'worn', 'enhanced'),
+                   help='look (default fresh): fresh = clean daylight paint with a slight visibility boost; worn = '
+                        'existing-condition wear; enhanced = stronger visibility, for comparison only')
+    r.add_argument('--visibility', choices=('on', 'off'), default='on',
+                   help='RE-090 visibility switch (default on): each line once, minimum photo width, camera-matched '
+                        'softness, distance contrast. off = the RE-087 renderer (worn, or fresh = --flat)')
+    r.add_argument('--pavement-ground', choices=('on', 'off'), default='off',
+                   help='RE-090 ground switch (default off): paint goes on the lot outline plus the class map\'s ground '
+                        'classes plus open pavement beyond them under the placed marks (natural/surface.py); needs '
+                        '--photo and --map. off = the lot outline only (as before)')
+    r.add_argument('--flat', action='store_true', help='no wear: the fresh preset (RE-087 flag)')
+    r.add_argument('--name', default='render')
     r.add_argument('--out', type=Path, required=True)
 
     for name, mod in MODULES.items():
@@ -72,8 +89,24 @@ def main(argv=None):
             pp = paint_pavement(read_mask(a.paint_pavement), lot, cv.imread(str(a.slab)), read_map(a.map) if a.map else None)
             cv.imwrite(str(a.out / f'{a.name}_paint_pavement.png'), pp) if a.out.exists() else None
             extra = pp if extra is None else np.maximum(extra, pp)
+        from .visibility import DEFAULT, look
+        if a.flat and a.preset not in (None, 'fresh'):
+            p.error('--flat is the fresh preset')
+        preset = a.preset or ('fresh' if a.flat else DEFAULT)
+        lk = look(preset, visibility=a.visibility == 'on')        # refuses enhanced with visibility off
+        photo = cls = None
+        pg = a.pavement_ground == 'on'
+        if pg and not (a.photo and a.map):
+            p.error('--pavement-ground on needs --photo (the raw photo) and --map (the slab class map)')
+        if lk.visibility or pg:
+            if not a.photo:
+                p.error('--visibility on needs --photo (the raw photo): contrast compensation is measured on its paint')
+            photo = cv.imread(str(a.photo))
+            if photo is None: p.error(f'photo not readable: {a.photo}')
+            cls = read_map(a.map) if a.map else None
         render(a.slab, mk.load(a.marks), g, lot, a.out, objects=obj, wires=wires, extra_pavement=extra,
-               worn=not a.flat, name=a.name)
+               worn=lk.wear, name=a.name, look=lk if lk.visibility else None, photo=photo, cls_map=cls,
+               pavement_ground=pg)
         print('wrote', a.out); return
 
 

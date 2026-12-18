@@ -27,19 +27,25 @@ def light_maps(slab, pavement):
     return light, tex, through
 
 
-def compose(slab, alphas, keep, pavement, layers=None):
+def compose(slab, alphas, keep, pavement, layers=None, opacity=OPACITY, gain=None):
     """Final picture (uint8) and the paint layer (BGRA uint8) from per-colour coverage on the photo.
 
     keep: float32 0-1, where paint may show (pavement x (1 - standing objects) x (1 - wires)).
+    gain: float32 per-pixel contrast lift (RE-090 visibility): the paint's shading moves away from the local pavement
+    (the slab blurred at the light map's scale) by this share, so its texture and crack shading scale with it.
+    None (RE-087) leaves the paint as it is.
     """
     light, tex, through = light_maps(slab, pavement)
     lin = (slab.astype(np.float32) / 255.) ** GAMMA
+    local = cv.GaussianBlur(lin, (0, 0), 3) if gain is not None else None
     out = lin.copy(); total = np.zeros(slab.shape[:2], np.float32)
     paint_rgb = np.zeros_like(lin)
     for c, a in alphas.items():
-        a = np.clip(a, 0, 1) * OPACITY * keep * through
+        a = np.clip(a, 0, 1) * opacity * keep * through
         col = (np.array(PALETTE_BGR[c], np.float32) / 255.) ** GAMMA
         shade = col[None, None, :] * (light * tex)[..., None]
+        if gain is not None:
+            shade = np.clip(shade + gain[..., None] * (shade - local), 0, 1)
         out = out * (1 - a[..., None]) + shade * a[..., None]
         paint_rgb = paint_rgb * (1 - a[..., None]) + shade * a[..., None]
         total = total + a * (1 - total)
