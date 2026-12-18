@@ -271,6 +271,23 @@ def test_neutral_paint_takes_the_colour_of_the_clearly_measured_rows():
     assert magnet.measured_neutral({'c': row('blue', 50)}, ['yellow', 'blue']) == 'blue'
 
 
+def test_conflicting_low_support_stroke_uses_its_measured_zone_colour():
+    from pipeline.v3.lines.natural import magnet
+    doc = dict(lines=[dict(id='short', zone='access', kind='stripe'),
+                      dict(id='strong', zone='access', kind='stripe'),
+                      dict(id='unmapped', zone='unknown', kind='stripe')])
+    meas = dict(lines={'short': dict(measured_color='blue', samples=4),
+                       'strong': dict(measured_color='blue', samples=40),
+                       'unmapped': dict(measured_color='blue', samples=2)},
+                zones={'access': dict(measured_color='yellow', samples=20),
+                       'unknown': dict(measured_color='white', samples=50)})
+    overrides = magnet.zone_colour_overrides(doc, meas, ['yellow', 'blue'])
+    assert overrides == {
+        'short': ('yellow', 'conflicting stroke reading (blue, 4 samples) yields to measured zone access '
+                             '(yellow, 20 samples)')
+    }
+
+
 def test_a_neutral_stripe_or_symbol_takes_the_measured_paint_around_it_and_a_line_does_not():
     from pipeline.v3.lines.natural import magnet
     mark = lambda i, kind, pts: dict(id=i, kind=kind, ground_ft=pts)

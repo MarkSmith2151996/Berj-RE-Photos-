@@ -102,6 +102,7 @@ def render(slab_path, marks, ground, lot, out, objects=None, wires=None, extra_p
         if photo is None or cls_map is None:
             raise ValueError('pavement_ground needs the raw photo and the slab class map')
         from . import surface
+        original_keep = keep
         footprint = np.clip(sum(al.values()), 0, 1) > .02 if al else np.zeros(shape[:2], bool)
         lo, hi = ground.ppf_map(shape); gppf = np.sqrt(lo * hi); del lo, hi
         base = surface.base_ground(lot, cls_map) | pav
@@ -109,6 +110,8 @@ def render(slab_path, marks, ground, lot, out, objects=None, wires=None, extra_p
         keep = cv.GaussianBlur(gmask.astype(np.float32), (0, 0), .7)
         if objects is not None: keep *= 1 - np.clip(objects, 0, 1)
         if wires is not None: keep *= 1 - np.clip(wires, 0, 1)
+        # The switch may extend paint under marks beyond the old lot; preserve old compositing weights on its base.
+        keep[pav] = original_keep[pav]
         rows = surface.refused(marks, ground, gmask, shape, objects, wires, gkind)
         receipt['pavement_ground'] = surface.summary(rows, ginfo)
         (out / f'{name}_refused.json').write_text(json.dumps(dict(summary=receipt['pavement_ground'], rows=rows), indent=1))

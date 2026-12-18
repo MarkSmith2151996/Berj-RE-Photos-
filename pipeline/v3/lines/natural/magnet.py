@@ -149,6 +149,32 @@ def part_colours(result, meas, rule_b, palette, near_ft=6.):
     return out
 
 
+def zone_colour_overrides(doc, meas, palette):
+    """Prefer a well-supported measured zone colour over a conflicting low-support stroke reading.
+
+    A short stroke can sample an occluder or a nearby marking while the zone as a whole has strong paint evidence.
+    This rule is restricted to marks with an explicit zone and only fires when the zone has more samples than the
+    individual mark; zones without a measured palette colour and marks whose own evidence is at least as strong keep
+    their measured result.
+    """
+    lines, zones = meas.get('lines', {}), meas.get('zones', {})
+    out = {}
+    for line in doc.get('lines', []):
+        zone_id = line.get('zone')
+        if not zone_id:
+            continue
+        own = lines.get(line['id'], {})
+        zone = zones.get(zone_id, {})
+        own_colour, zone_colour = own.get('measured_color'), zone.get('measured_color')
+        own_samples, zone_samples = own.get('samples', 0), zone.get('samples', 0)
+        if (own_colour in palette and zone_colour in palette and own_colour != zone_colour
+                and zone_samples > own_samples):
+            out[line['id']] = (zone_colour,
+                               f'conflicting stroke reading ({own_colour}, {own_samples} samples) yields to '
+                               f'measured zone {zone_id} ({zone_colour}, {zone_samples} samples)')
+    return out
+
+
 def colour_marks(image, result, index, settings=None):
     """Colour per mark from the photo: RE-067's line labeller, then RE-084's rule B (one colour per row from its
     best-visible paint; a row with no clear paint keeps its inherited majority, i.e. the aerial's where the drone
@@ -170,6 +196,12 @@ def colour_marks(image, result, index, settings=None):
         if colours.get(i) != c:
             part_changes[i] = dict(rule_b=colours.get(i), colour=c, why=why)
             colours[i] = c
+    zone_overrides = zone_colour_overrides(doc, meas, palette)
+    zone_changes = {}
+    for i, (c, why) in zone_overrides.items():
+        if colours.get(i) != c:
+            zone_changes[i] = dict(before=colours.get(i), colour=c, why=why)
+            colours[i] = c
     rows = {}
     for l in doc['lines']:
         if l.get('row') in ledger['rows']:
@@ -186,6 +218,8 @@ def colour_marks(image, result, index, settings=None):
     return colours, dict(palette=palette, palette_rule=measured_palette.__doc__.split('\n\n')[1].strip(),
                          neutral_as=neutral, neutral_rule=measured_neutral.__doc__.split('\n\n')[1].strip(),
                          parts=part_changes, part_rule=part_colours.__doc__.split('\n\n')[1].strip(),
+                         zone_overrides=zone_changes,
+                         zone_override_rule=zone_colour_overrides.__doc__.split('\n\n')[1].strip(),
                          clusters_delta_ab=meas['clusters_delta_ab'], neutral_band_b=meas['neutral_band_b'],
                          rows=table, outside_rows=ledger['outside_rows'], rule_b=ledger, unresolved=unresolved,
                          inherited={m['id']: inherited(m, index) for m in result['marks']})
