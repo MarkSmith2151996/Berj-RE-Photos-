@@ -33,9 +33,9 @@ from ..natural.topdown import detect
 class Settings:
     """Per-line observation limits, expressed in camera pixels or physical feet."""
 
-    distance_px: float = 2.5
+    distance_uncertainty_scale: float = 2.5
     max_distance_ft: float = .75
-    angle_px: float = 2.0
+    angle_uncertainty_scale: float = 2.0
     max_angle_deg: float = 10.0
     min_overlap: float = .50
     uncertainty_px: float = 1.0
@@ -44,7 +44,6 @@ class Settings:
     min_component_cells: int = 12
     min_component_length_ft: float = .50
     min_component_aspect: float = 2.5
-    corner_tolerance_ft: float = .35
 
 
 COLOUR_CODE = {"white": 1, "yellow": 2, "blue": 3}
@@ -95,22 +94,24 @@ def _overlap(a: LineString, b: LineString) -> float:
     return min(1.0, shared / max(1e-9, min(a.length, b.length)))
 
 
-def camera_ppf(camera: Ground, ground_points: np.ndarray) -> float:
+def camera_ppf(camera: Ground, ground_points: np.ndarray) -> float | None:
     """Geometric-mean local photo pixels per foot at the centre of a ground polyline."""
     centre = np.asarray(ground_points, dtype=float).reshape(-1, 2).mean(axis=0, keepdims=True)
     photo = camera.to_photo(centre)
     lo, hi = camera.ppf(photo)
     value = float(np.sqrt(lo[0] * hi[0]))
-    return value if math.isfinite(value) and value > 0 else 1.0
+    return value if math.isfinite(value) and value > 0 else None
 
 
 def line_limits(length_ft: float, ppf: float, settings: Settings = Settings()) -> dict[str, float]:
     """Convert fixed image-space error bands into bounded local ground-space limits."""
     ppf = max(float(ppf), 1e-6)
-    dist = min(settings.max_distance_ft, settings.distance_px / ppf)
+    uncertainty = settings.uncertainty_px / ppf
+    dist = min(settings.max_distance_ft, settings.distance_uncertainty_scale * uncertainty)
     angle = min(settings.max_angle_deg,
-                math.degrees(math.atan2(settings.angle_px / ppf, max(float(length_ft), 1.0 / ppf))))
-    return dict(distance_ft=dist, angle_deg=angle, uncertainty_ft=settings.uncertainty_px / ppf)
+                math.degrees(math.atan2(settings.angle_uncertainty_scale * uncertainty,
+                                        max(float(length_ft), uncertainty))))
+    return dict(distance_ft=dist, angle_deg=angle, uncertainty_ft=uncertainty)
 
 
 def pair_metrics(line: dict[str, Any], observed: dict[str, Any], camera: Ground,
@@ -127,6 +128,8 @@ def pair_metrics(line: dict[str, Any], observed: dict[str, Any], camera: Ground,
     if a is None or b is None or pa is None:
         return None
     ppf = camera_ppf(camera, pa)
+    if ppf is None:
+        return None
     limits = line_limits(a.length, ppf, settings)
     angle = _angle(a, b)
     overlap = _overlap(a, b)
@@ -330,41 +333,54 @@ def extract_observed(photo_path: Path, camera_path: Path, lot_path: Path, map_pa
     return all_strokes, receipts
 
 
-def _records_near(records: list[dict], regions: list[list[float]]) -> list[dict]:
-    out = []
-    for rec in records:
-        line = _line(rec)
-        if line is not None and any(line.intersects(box(*b)) for b in regions):
-            out.append(rec)
-    return out
-
-
-def _shared_corners(lines: list[dict], tolerance: float) -> list[dict]:
-    """Old endpoints used by two or more same-group line records."""
-    groups: dict[str, list[tuple[str, np.ndarray]]] = {}
+def _shared_corners(lines: list[dict], camera: Ground, settings: Settings) -> list[dict]:
+    """Old endpoints used by two or more line records, including cross-group links."""
+    endpoints: list[tuple[str, str | None, np.ndarray, float | None]] = []
     for rec in lines:
         pts = _points(rec)
         if pts is None:
             continue
         group = rec.get("group") or rec.get("row")
-        if not group:
-            continue
         for p in (pts[0], pts[-1]):
-            groups.setdefault(str(group), []).append((str(rec["id"]), p))
+            ppf = camera_ppf(camera, p.reshape(1, 2))
+            uncertainty = None if ppf is None else settings.uncertainty_px / ppf
+            endpoints.append((str(rec["id"]), str(group) if group else None, p, uncertainty))
     corners = []
-    for group, endpoints in groups.items():
-        used = set()
-        for i, (ident, point) in enumerate(endpoints):
-            if i in used:
-                continue
-            cluster = [(j, item) for j, item in enumerate(endpoints)
-                       if float(np.linalg.norm(item[1] - point)) <= tolerance]
-            ids = sorted({item[0] for _, item in cluster})
-            if len(ids) < 2:
-                continue
-            used.update(j for j, _ in cluster)
-            coords = np.asarray([item[1] for _, item in cluster])
-            corners.append(dict(group=group, ids=ids, point=coords.mean(axis=0).tolist()))
+    parent = list(range(len(endpoints)))
+
+    def root(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def union(a: int, b: int) -> None:
+        ra, rb = root(a), root(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for i, a in enumerate(endpoints):
+        for j in range(i + 1, len(endpoints)):
+            b = endpoints[j]
+            if a[3] is None or b[3] is None:
+                near = float(np.linalg.norm(a[2] - b[2])) <= 1e-6
+            else:
+                near = float(np.linalg.norm(a[2] - b[2])) <= 2.0 * max(a[3], b[3])
+            if near:
+                union(i, j)
+    clusters: dict[int, list[tuple[str, str | None, np.ndarray, float | None]]] = {}
+    for i, endpoint in enumerate(endpoints):
+        clusters.setdefault(root(i), []).append(endpoint)
+    for cluster in clusters.values():
+        ids = sorted({item[0] for item in cluster})
+        if len(ids) < 2:
+            continue
+        coords = np.asarray([item[2] for item in cluster])
+        values = [item[3] for item in cluster]
+        groups = sorted({item[1] for item in cluster if item[1]})
+        corners.append(dict(group=groups[0] if len(groups) == 1 else ", ".join(groups),
+                            groups=groups, ids=ids, point=coords.mean(axis=0).tolist(),
+                            uncertainty_ft=None if any(v is None for v in values) else max(values)))
     return corners
 
 
@@ -425,8 +441,12 @@ def gate_trace(prior: dict, candidate: dict, observed: list[dict], camera: Groun
     # Keep old deletions and new additions only when their corresponding line decisions passed.
     accepted = {row["id"] for row in ledger if row["status"] == "kept"}
     candidate_zone_by_id = {z["id"]: z for z in candidate.get("zones", [])}
-    accepted_zone_ids = {new[i].get("zone") for i in accepted if i in new and new[i].get("zone")}
     old_zone_ids = {z["id"] for z in prior.get("zones", [])}
+    zone_members: dict[str, set[str]] = {}
+    for ident, (_, after_line) in changes.items():
+        if after_line and after_line.get("zone"):
+            zone_members.setdefault(after_line["zone"], set()).add(ident)
+    accepted_zone_ids = {zid for zid, members in zone_members.items() if members and members <= accepted}
     zones = {z["id"]: deepcopy(z) for z in prior.get("zones", [])}
     for zid in accepted_zone_ids - old_zone_ids:
         if zid in candidate_zone_by_id:
@@ -436,7 +456,9 @@ def gate_trace(prior: dict, candidate: dict, observed: list[dict], camera: Groun
         if zid not in old_zone_ids:
             continue
         if prior.get("zones", []) and next((x for x in prior["zones"] if x["id"] == zid), None) != z:
-            members = {i for i, rec in new.items() if rec.get("zone") == zid and i in changes}
+            members = {i for i, pair in changes.items()
+                       if (pair[0] and pair[0].get("zone") == zid) or
+                       (pair[1] and pair[1].get("zone") == zid)}
             if members and members <= accepted:
                 zones[zid] = deepcopy(z)
     out["lines"] = list(out_lines.values())
@@ -446,40 +468,60 @@ def gate_trace(prior: dict, candidate: dict, observed: list[dict], camera: Groun
     grids = deepcopy(old_grid_ids)
     for gid, grid in candidate_grid_ids.items():
         if gid not in old_grid_ids:
-            if set(grid.get("zones", [])) <= accepted_zone_ids:
+            refs = set(grid.get("zones", []))
+            if refs and refs <= accepted_zone_ids | old_zone_ids and refs & accepted_zone_ids:
                 grids[gid] = deepcopy(grid)
         elif grid != old_grid_ids[gid]:
             refs = set(grid.get("zones", []))
-            members = {i for i, rec in new.items() if rec.get("zone") in refs and i in changes}
+            members = {i for i, pair in changes.items()
+                       if (pair[0] and pair[0].get("zone") in refs) or
+                       (pair[1] and pair[1].get("zone") in refs)}
             if members and members <= accepted:
                 grids[gid] = deepcopy(grid)
     out["grids"] = list(grids.values())
     # Shared corners are part of the prior geometry contract. Roll back a group if an accepted move breaks one.
-    prior_corners = _shared_corners(list(old.values()), settings.corner_tolerance_ft)
+    prior_corners = _shared_corners(list(old.values()), camera, settings)
     output_by_id = {rec["id"]: rec for rec in out["lines"]}
     reverted_groups = set()
+    reverted_ids = set()
     corner_rows = []
     for corner in prior_corners:
         gap = _corner_gap(corner, output_by_id)
-        corner_rows.append(dict(**corner, gap_ft=gap, passed=gap <= settings.corner_tolerance_ft))
-        if gap > settings.corner_tolerance_ft:
-            reverted_groups.add(corner["group"])
-    if reverted_groups:
+        ppf = camera_ppf(camera, np.asarray([corner["point"]], dtype=float))
+        tolerance = None if ppf is None else 2.0 * settings.uncertainty_px / ppf
+        available = tolerance is not None
+        passed = bool(available and gap <= tolerance)
+        corner_rows.append(dict(corner, uncertainty_ft=None if ppf is None else settings.uncertainty_px / ppf,
+                                tolerance_ft=tolerance, gap_ft=gap, measurement_available=available,
+                                passed=passed, prior_retained=not available))
+        if not passed:
+            reverted_groups.update(corner.get("groups", []))
+            reverted_ids.update(corner["ids"])
+    if reverted_groups or reverted_ids:
         for row in ledger:
             prior_line = old.get(row["id"])
             group = (prior_line or {}).get("group") or (prior_line or {}).get("row")
-            if group in reverted_groups and row["status"] == "kept":
+            if (group in reverted_groups or row["id"] in reverted_ids) and row["status"] == "kept":
                 out_lines[row["id"]] = deepcopy(prior_line) if prior_line else out_lines.pop(row["id"], None)
                 row.update(status="rejected", reason="group reverted to preserve a shared prior corner")
         out["lines"] = [rec for rec in out_lines.values() if rec is not None]
         output_by_id = {rec["id"]: rec for rec in out["lines"]}
-        corner_rows = [dict(**corner, gap_ft=_corner_gap(corner, output_by_id),
-                            passed=_corner_gap(corner, output_by_id) <= settings.corner_tolerance_ft)
-                       for corner in prior_corners]
+        corner_rows = []
+        for corner in prior_corners:
+            gap = _corner_gap(corner, output_by_id)
+            ppf = camera_ppf(camera, np.asarray([corner["point"]], dtype=float))
+            tolerance = None if ppf is None else 2.0 * settings.uncertainty_px / ppf
+            corner_rows.append(dict(corner, uncertainty_ft=None if ppf is None else settings.uncertainty_px / ppf,
+                                    tolerance_ft=tolerance, gap_ft=gap,
+                                    measurement_available=tolerance is not None,
+                                    passed=None if tolerance is None else gap <= tolerance,
+                                    prior_retained=tolerance is None))
     report = dict(settings=asdict(settings), changed_lines=len(changes),
                   kept=sum(r["status"] == "kept" for r in ledger),
                   rejected=sum(r["status"] == "rejected" for r in ledger),
-                  shared_corners=len(corner_rows), corner_failures=sum(not r["passed"] for r in corner_rows),
+                  shared_corners=len(corner_rows),
+                  corner_failures=sum(r["passed"] is False for r in corner_rows),
+                  corners_without_uncertainty=sum(not r["measurement_available"] for r in corner_rows),
                   corners=corner_rows)
     return out, ledger, report
 

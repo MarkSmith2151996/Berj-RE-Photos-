@@ -52,9 +52,9 @@ def test_candidate_needs_gain_greater_than_local_uncertainty():
 
 
 def test_shared_prior_corner_rolls_back_a_line_change():
-    prior = {"lines": [line("horizontal", [[0, .20], [5, .20]]),
-                       line("vertical", [[0, 0], [0, 5]])], "zones": [], "grids": []}
-    candidate = {"lines": [line("horizontal", [[1, 0], [5, 0]]), prior["lines"][1]],
+    prior = {"lines": [line("horizontal", [[0, .20], [5, .20]], group="row-G"),
+                       line("vertical", [[0, 0], [0, 5]], group="handicap")], "zones": [], "grids": []}
+    candidate = {"lines": [line("horizontal", [[1, 0], [5, 0]], group="row-G"), prior["lines"][1]],
                  "zones": [], "grids": []}
     output, ledger, summary = paint_gate.gate_trace(
         prior, candidate, [observed("paint", [[1, 0], [5, 0]])], camera())
@@ -62,6 +62,39 @@ def test_shared_prior_corner_rolls_back_a_line_change():
     assert "shared prior corner" in ledger[0]["reason"]
     assert summary["corner_failures"] == 0
     assert np.allclose(output["lines"][0]["ground_ft"], prior["lines"][0]["ground_ft"])
+
+
+def test_missing_camera_scale_means_no_evidence_and_keeps_shared_prior():
+    class MissingScale:
+        def to_photo(self, points):
+            return np.asarray(points, float)
+
+        def ppf(self, points):
+            return np.full(len(points), np.nan), np.full(len(points), np.nan)
+
+    prior = {"lines": [line("horizontal", [[0, 0], [5, 0]], group="row"),
+                       line("vertical", [[0, 0], [0, 5]], group="zone")], "zones": [], "grids": []}
+    candidate = {"lines": [line("horizontal", [[1, 0], [5, 0]], group="row"), prior["lines"][1]],
+                 "zones": [], "grids": []}
+    output, ledger, summary = paint_gate.gate_trace(
+        prior, candidate, [observed("paint", [[1, 0], [5, 0]])], MissingScale())
+    assert ledger[0]["status"] == "rejected"
+    assert "no stroke" in ledger[0]["reason"]
+    assert np.allclose(output["lines"][0]["ground_ft"], prior["lines"][0]["ground_ft"])
+    assert summary["corners_without_uncertainty"] == 1
+
+
+def test_unique_evidence_can_add_a_line_and_its_zone():
+    prior = {"lines": [], "zones": [], "grids": []}
+    candidate = {"lines": [line("new-stripe", [[0, 0], [5, 0]], colour="blue")],
+                 "zones": [dict(id="new-zone", kind="handicap", polygon=[[0, 0], [5, 0], [5, 5]])],
+                 "grids": []}
+    candidate["lines"][0]["zone"] = "new-zone"
+    output, ledger, _ = paint_gate.gate_trace(
+        prior, candidate, [observed("paint", [[0, 0], [5, 0]])], camera())
+    assert ledger[0]["status"] == "kept"
+    assert [x["id"] for x in output["lines"]] == ["new-stripe"]
+    assert [x["id"] for x in output["zones"]] == ["new-zone"]
 
 
 def test_disabled_cli_copy_preserves_candidate_bytes(tmp_path):
