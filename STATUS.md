@@ -212,6 +212,7 @@
 
 ## Last 10 Changes
 
+- RE-106: report-only limited clear failed Fraser, Eastpointe and Baldwin. All three clears replayed byte-for-byte and all nine variants preserved daylight outside their masks. Both blind reviewers preferred current on each and frozen RE-055 on Baldwin. Shadows, tonal outlines and broken fixtures remain. See shared `RE-106/report.md` and private review `RE-106/`.
 - RE-105: report-only audit of stored Fraser, Baldwin, Footlocker and practice routes. The front CLI does not invoke the archived natural-render handoff. Recomputed the two Fraser pad-edge losses (385 and 133 exact RGB pixels per wipe) and confirmed stale inspection hashes on Fraser RE-082 and Baldwin. Diagram, replay inventory and ranked defects are in shared `RE-105/`; crop proof is in private `ourlian-review/RE-105/`.
 - RE-104: report-only Fraser paint-evidence audit on 456 pieces and 97 whole markings with two blind Claude Code reviewers. Below-threshold lightness and the pavement gate both caused measured misses; 0 of 35 agreed-paint pieces tagged blue exceeded the threshold. Geometry attribution stayed on HOLD: the local search recovered 18 of 20 planted offsets but accepted 2 of 20 decoys. See shared `RE-104/report.md` and private review `RE-104/`.
 - RE-103: report-only stage write-authority audit across three Fraser routes and Baldwin. It measured grade-adjusted native raster changes, confirmed the two Fraser wipe-pad overlaps (518 px per route), and verified that RE-058 foreground RGBA carries slab RGB rather than an original-photo restoration layer. See shared `RE-103/report.md` and private review `RE-103/`.
@@ -221,7 +222,6 @@
 - RE-097: froze the RE-087 fresh render and tested sign-area, accessible-colour, stray-line and cart-corral changes. Baseline SHA-256: `2f5cfb7d0e6d262073c247f5b31e08cc677d644d64e5ac98576bae944d0f910d`. See shared `RE-097/report.md`.
 - RE-096: traced nine seeded Fraser poles; car overlap fell, but paint overlap increased and endpoints/hardware were missed. Six vision sessions, zero generations. See shared `RE-096/report.md`.
 - RE-095: tested CPU box outlines on Fraser and Baldwin; the candidate missed fixture detail and was not wired in. See shared `RE-095/report.md`.
-- RE-094: added four off-by-default toolbox switches; both Fraser second looks used stored GPT tiles and the clear matched baseline bytes. See shared `RE-094/report.md`.
 
 ## Earlier sector experiments
 
