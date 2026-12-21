@@ -23,6 +23,8 @@
 
 - An anchored camera correction can run before the magnet. It measures aerial-to-drone offsets only on paint visible in both views, fits a local displacement that fades to zero away from those anchors, keeps it only where held-out anchors improve, and moves selected aerial groups rigidly. The magnet code and settings stay unchanged.
 
+- `pipeline/v3/lines/reliability/` is an isolated, report-only Evidence Reliability Tool. It measures projected 4-inch width, stored photo blur, cover and marks colour before reading `PaintMap`; it has no production imports or consumer. RE-102's Fraser evaluation failed its proposed targets; outputs are under shared `RE-102/` and private `/mnt/e/RE-102-private/`.
+
 - A small-frame parking-line experiment keeps drone and aerial vector layers independent through strip-gated matching, validates a bounded camera correction on withheld lines, and compares new geometry with a per-row/zone prior.
 
 - The parking-line champion loop joins tile winners, audits visible pavement against native strip evidence, and accepts local edits after two reversed blind votes and a no-regression coverage check.
@@ -125,6 +127,7 @@
 - `pipeline/v3/slab/spotfix.py`: whole-object spot plans from native body/shadow ownership, audited 4:3 generations, fixed-landmark registration, source fixture mattes, two-attempt gating and exact rollback. CLI: `python -m pipeline.v3.slab spotfix`; see `pipeline/v3/slab/TOOLS.md`.
 - `pipeline/v3/slab/plan.py` binds scene plans, groups spots, checks candidate removal and repairs scoped Pass C findings. `score.py` measures candidate and baseline slabs against one frozen inventory and independent reference masks.
 - `pipeline/v3/lines/`: per-photo paint wipe, public county / Google Chrome capture, metric `templates.py`, `landmarks.py` pairing and registration, `template_fit.py` placement, `run_templates.py` orchestration, alpha renderer and paired pattern judge. See `pipeline/v3/lines/TOOLS.md`.
+- `pipeline/v3/lines/reliability/`: standalone report-only ERT with one-foot projected-width/blur/cover/colour measurements, a detector-independent visibility class, `PaintMap` evidence-state sidecar, blind-label comparison and private visual exports. No production module imports it; `test_reliability.py` covers its frozen piece and visibility rules.
 - `pipeline/v3/lines/{camera,lattice,photo_first,photo_first_judge}.py`: fixed-intrinsics camera lock, bird’s-eye warp, discrete stall identity, short anchored chains, confidence overlays and top-down pattern ballots.
 - `pipeline/v3/lines/placement_v2/`: Fable round-2 photo-space fitting; own-paint relief selection, zone attachment, connected row templates, geometry checker, login-only crop reviewer and slab painter.
 - `pipeline/v3/lines/{overhead_job,overhead_reader}.py`: optional capture-to-pattern path with metric profile evidence, row/zone proposals, and temporary naming cards.
@@ -209,6 +212,7 @@
 
 ## Last 10 Changes
 
+- RE-102: added the isolated report-only ERT package and tested 9,699 Fraser pieces after blind labels were pinned. Proposed targets failed; the 11 upper-left clear-no-paint drops were blue and ERT-abstained or were vehicle-covered. No production consumer changed. See shared `RE-102/report.md` and private review `RE-102/`.
 - RE-100: added an opt-in camera-scaled paint gate for changed line traces. On stored Fraser traces, all 118 changes were rejected for lack of qualifying paint evidence; 92 shared corners passed and the gate-off render matched RE-097 byte for byte. Verdict HOLD. See shared `RE-100/report.md` and `RE-100/chat/`.
 - RE-098: diagnostic-only line-level paint comparison found 14 observed stroke candidates but noisy multi-foot assignments; no paint ranking was established. See shared `RE-098/report.md`.
 - RE-097: froze the RE-087 fresh render and tested sign-area, accessible-colour, stray-line and cart-corral changes. Baseline SHA-256: `2f5cfb7d0e6d262073c247f5b31e08cc677d644d64e5ac98576bae944d0f910d`. See shared `RE-097/report.md`.
@@ -218,7 +222,6 @@
 - RE-093: added the masked toolbox; 8 edits across two starts rebuilt byte-for-byte with no outside-selection changes. See shared `RE-093/report.md`.
 - RE-092: added report-only chroma-fade/lamp-pool checks and a semantic judge; the Fraser findings remained noisy and missed requested positive spots. See shared `RE-092/report.md`.
 - RE-091: added the report-only whole-frame damage finder; its medium/high findings covered 24/46 key items, with 197 real findings and 413 false alarms among 610 judged crops. See shared `RE-091/report.md`.
-- RE-090: added opt-in stray cleanup and pavement-ground rendering plus camera-aware visibility; `visibility off` plus ground off reproduces RE-087. See shared `RE-090/report.md`.
 
 ## Earlier sector experiments
 
