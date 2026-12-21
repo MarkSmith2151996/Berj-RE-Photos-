@@ -212,6 +212,7 @@
 
 ## Last 10 Changes
 
+- RE-103: report-only stage write-authority audit across three Fraser routes and Baldwin. It measured grade-adjusted native raster changes, confirmed the two Fraser wipe-pad overlaps (518 px per route), and verified that RE-058 foreground RGBA carries slab RGB rather than an original-photo restoration layer. See shared `RE-103/report.md` and private review `RE-103/`.
 - RE-102: added the isolated report-only ERT package and tested 9,699 Fraser pieces after blind labels were pinned. Proposed targets failed; the 11 upper-left clear-no-paint drops were blue and ERT-abstained or were vehicle-covered. No production consumer changed. See shared `RE-102/report.md` and private review `RE-102/`.
 - RE-100: added an opt-in camera-scaled paint gate for changed line traces. On stored Fraser traces, all 118 changes were rejected for lack of qualifying paint evidence; 92 shared corners passed and the gate-off render matched RE-097 byte for byte. Verdict HOLD. See shared `RE-100/report.md` and `RE-100/chat/`.
 - RE-098: diagnostic-only line-level paint comparison found 14 observed stroke candidates but noisy multi-foot assignments; no paint ranking was established. See shared `RE-098/report.md`.
@@ -221,7 +222,6 @@
 - RE-094: added four off-by-default toolbox switches; both Fraser second looks used stored GPT tiles and the clear matched baseline bytes. See shared `RE-094/report.md`.
 - RE-093: added the masked toolbox; 8 edits across two starts rebuilt byte-for-byte with no outside-selection changes. See shared `RE-093/report.md`.
 - RE-092: added report-only chroma-fade/lamp-pool checks and a semantic judge; the Fraser findings remained noisy and missed requested positive spots. See shared `RE-092/report.md`.
-- RE-091: added the report-only whole-frame damage finder; its medium/high findings covered 24/46 key items, with 197 real findings and 413 false alarms among 610 judged crops. See shared `RE-091/report.md`.
 
 ## Earlier sector experiments
 
