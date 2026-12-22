@@ -110,10 +110,11 @@ def outline(run: Run) -> dict:
 
 
 def stages() -> dict:
-    from . import clear, daylight, masks, selfcheck
+    from . import clear, daylight, handoff, masks, selfcheck
     from ..slab.spotfix import stage as spotfix
     return dict(photo=daylight.photo, daylight=daylight.daylight, detect=masks.detect, outline=outline,
-                 masks=masks.masks, clear=clear.clear, spotfix=spotfix, condition=clear.condition, inspect=selfcheck.inspect)
+                 masks=masks.masks, clear=clear.clear, spotfix=spotfix, condition=clear.condition, inspect=selfcheck.inspect,
+                 handoff=handoff.stage)
 
 
 def main() -> int:

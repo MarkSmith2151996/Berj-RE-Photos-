@@ -24,9 +24,10 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[3]
 REFERENCE_WIDTH = 5280  # the width every existing pixel preset was tuned on
 SKY_REFERENCE = REPO / 'input/fraser/berj_edit.jpg'
-STAGES = ('photo', 'daylight', 'detect', 'outline', 'masks', 'clear', 'spotfix', 'condition', 'inspect')
+STAGES = ('photo', 'daylight', 'detect', 'outline', 'masks', 'clear', 'spotfix', 'condition', 'inspect', 'handoff')
 FOLDERS = dict(photo='00-photo', daylight='01-daylight', detect='03-masks', outline='02-outline',
-               masks='03-masks', clear='04-clear', spotfix='04-spotfix', condition='05-condition', inspect='06-inspect')
+               masks='03-masks', clear='04-clear', spotfix='04-spotfix', condition='05-condition', inspect='06-inspect',
+               handoff='07-handoff')
 LIMITS = dict(generation=24, vision=60)
 
 

@@ -2,7 +2,7 @@
 
 Each stage folder carries its own `TOOLS.md` (`outline/`, `judge/`, `cleanslate/`, `inspect/CATALOG.md`, `lines/`). This page covers the one command that runs the front half on any photo.
 
-## Front half: daylight → outline → masks → clear → spotfix → condition → self-inspection
+## Front half: daylight → outline → masks → clear → spotfix → condition → self-inspection → handoff
 
 ```bash
 PYTHONPATH=. run-capped 6G .venv/bin/python -m pipeline.v3.front \
@@ -27,6 +27,17 @@ PYTHONPATH=. run-capped 6G .venv/bin/python -m pipeline.v3.front \
 | `spotfix` | `slab.spotfix`: grouped bodies and shadows, local registration and fixture paste-back. With `judge=0` the plan is `slab.spotfix.leftovers`: what the lot clear left of the masks stage's own removed items | `04-spotfix/plan.json` (`measured` per item), `spotfixed.png`, `spotfix.json`, `progress.json`, candidate PNGs and receipts |
 | `condition` | `concrete.conditions / condition_layers`, `ground_features.component / presence / paste` | `05-condition/master.png`, layers, `features.json` |
 | `inspect` | `inspect.v3.inspect`, `inspect.vision.review`, `inspect.run.detect` | `06-inspect/v3/flags.json`, `inspect.json` |
+| `handoff` | `front.handoff` (stored masks only) | `07-handoff/handoff.json`, `lot.png`, `map.png`, `hard.png`, `objects.png`, `unsure.png` |
+
+Build a handoff from a finished run without writing into it, then run lines:
+
+```bash
+python -m pipeline.v3.front.handoff --run /private/run --out /private/handoff
+python -m pipeline.v3.lines.from_front --handoff /private/handoff --out /private/lines \
+  --camera /private/loop.json --drone /private/drone.json --aerial /private/aerial.json
+```
+
+Use `--result /private/result.json` to skip placement; optional trace inputs then only supply marking metadata and, with `--line-keep`, candidate evidence. A result already clipped under another line-keep decision needs its original traces for a fresh placement. Render choices such as `--line-keep`, `--flat`, `--preset`, `--visibility` and `--pavement-ground` are forwarded only when specified. The handoff references the existing upright original and condition master by path and SHA-256; keep those files. It records the masks' sources and native frame, and lists unavailable inputs (including wires) and unresolved ground disagreements. It does not capture aerials, trace markings or wipe old paint.
 
 Pixel presets tuned on a 5280-wide photo are carried to the photo's width (`width / 5280`). `--legacy-thresholds` runs them unchanged, as a diagnostic for size problems.
 

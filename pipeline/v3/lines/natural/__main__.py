@@ -40,6 +40,7 @@ def main(argv=None):
     r.add_argument('--marks', type=Path, required=True); r.add_argument('--slab', type=Path, required=True)
     r.add_argument('--camera', type=Path, required=True); r.add_argument('--lot', type=Path, required=True)
     r.add_argument('--objects', type=Path, help='standing-objects alpha PNG (paint goes behind)')
+    r.add_argument('--hard', type=Path, help='registered no-paint mask, applied after ground-edge softening')
     r.add_argument('--wires', type=Path, help='wire alpha PNG, or the slab class map (class 11 = wire hint)')
     r.add_argument('--extra-pavement', type=Path, help='mask of visible drone paint that counts as pavement')
     r.add_argument('--paint-pavement', type=Path, help='photo paint detection (topdown det_photo.png): pieces continuing from '
@@ -115,7 +116,7 @@ def main(argv=None):
                 p.error('--line-keep: marks camera does not match render camera')
         render(a.slab, mk.load(a.marks), g, lot, a.out, objects=obj, wires=wires, extra_pavement=extra,
                worn=lk.wear, name=a.name, look=lk if lk.visibility else None, photo=photo, cls_map=cls,
-               pavement_ground=pg, line_keep=keep)
+               pavement_ground=pg, line_keep=keep, hard=read_mask(a.hard) if a.hard else None)
         print('wrote', a.out); return
 
 

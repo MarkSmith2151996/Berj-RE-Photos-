@@ -57,7 +57,7 @@ def pavement_mask(lot, extra=None):
 
 def render(slab_path, marks, ground, lot, out, objects=None, wires=None, extra_pavement=None, worn=True,
            frame=None, name='render', preview=2048, log=print, look=None, photo=None, cls_map=None,
-           pavement_ground=False, line_keep=None):
+           pavement_ground=False, line_keep=None, hard=None):
     """Draw `marks` on the slab. objects/wires: float32 0-1 alpha (on top of paint). Writes files under `out`.
 
     look: a `visibility.Look` (preset and visibility switch). None keeps the RE-087 renderer: `worn` picks its worn
@@ -73,6 +73,8 @@ def render(slab_path, marks, ground, lot, out, objects=None, wires=None, extra_p
     lk = look or vis.look('worn' if worn else 'fresh', visibility=False)
     out = Path(out); out.mkdir(parents=True, exist_ok=True)
     slab = cv.imread(str(slab_path)); shape = slab.shape
+    if hard is not None and hard.shape != shape[:2]:
+        raise ValueError('hard mask and slab must share the same native photo frame')
     pav = pavement_mask(lot, extra_pavement)
     frame = frame or Frame.around(ground, pav, .05)
     log(f'sheet {frame.w}x{frame.h} px at {frame.res:.3f} ft/px; look {lk.meta()}')
@@ -125,6 +127,8 @@ def render(slab_path, marks, ground, lot, out, objects=None, wires=None, extra_p
         (out / f'{name}_refused.json').write_text(json.dumps(dict(summary=receipt['pavement_ground'], rows=rows), indent=1))
         log(f"pavement_ground: +{ginfo['kept']} px of ground beyond the lot; refused pieces {receipt['pavement_ground']['by_reason']}")
         del footprint, gppf, gkind
+    if hard is not None:
+        keep[hard > 0] = 0.
     gain = None
     if lk.visibility:
         if lk.soften and al:
