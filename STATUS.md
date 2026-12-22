@@ -178,6 +178,8 @@
 
 ## Change archive
 
+- RE-096: traced nine seeded Fraser poles; car overlap fell, but paint overlap increased and endpoints/hardware were missed. Six vision sessions, zero generations. See shared `RE-096/report.md`.
+
 - RE-100: added the off-by-default `anchored.paint_gate` line acceptance check. The Fraser run evaluated 118 changed line records; none had qualifying in-gate paint evidence, so all RE-083 prior lines stayed. All 92 shared prior corners passed; the upper-left maximum gap was 0.264 ft against a 0.309 ft local tolerance. The off render reproduced RE-097 byte for byte. Fraser verdict: HOLD because no detector match supported an improvement. See shared `RE-100/report.md` and `RE-100/chat/`.
 
 - RE-098: diagnostic-only evaluation of RE-083/RE-084 line changes and the upper-left handicap area. Fourteen observed stroke candidates and noisy multi-foot pairings did not establish a paint ranking; the conclusion remained insufficient evidence. No code changed. See shared `RE-098/report.md`.
@@ -214,8 +216,10 @@
 
 ## Last 10 Changes
 
+- RE-108: report-only blind inventory failed on all 23 originals. GPT kept 947/1,436 provisional key items, marked 42 for removal and missed 447. It kept something at all seven reference cart returns but recognized only three as returns. See shared `RE-108/report.md` and private review `RE-108/`.
 
-- RE-107: Fraser aerial trace redrawn 1:1 on the sharp Google sheet: 462 of 471 visible lines at 92% or better held out (FAIL under the every-line rule; blue is unproven). New `lines/onetoone/` and the magnet's off-by-default `--aerial-first TRACE` place it on the photo as whole groups: 193 of 213 visible lines on their paint against 103 of 214 for RE-087 (placement also FAIL). Switch-off output is byte-identical. `reference.google` now waits longer for the Layers button, reloads once and caches shots. See shared `RE-107/report.md` and private review `RE-107/`.
+
+- RE-107: Fraser aerial trace redrawn 1:1 on the sharp Google sheet: 437 of 452 visible lines at 92% or better held out (FAIL under the every-line rule; blue is unproven; corrected Dec 22 from 462 of 471, which scored 27 faint blue strokes by a looser test). New `lines/onetoone/` and the magnet's off-by-default `--aerial-first TRACE` place it on the photo as whole groups: 193 of 213 visible lines on their paint against 103 of 214 for RE-087 (placement also FAIL). Switch-off output is byte-identical. `reference.google` now waits longer for the Layers button, reloads once and caches shots. See shared `RE-107/report.md` and private review `RE-107/`.
 - RE-106: report-only limited clear failed Fraser, Eastpointe and Baldwin. All three clears replayed byte-for-byte and all nine variants preserved daylight outside their masks. Both blind reviewers preferred current on each and frozen RE-055 on Baldwin. Shadows, tonal outlines and broken fixtures remain. See shared `RE-106/report.md` and private review `RE-106/`.
 - RE-105: report-only audit of stored Fraser, Baldwin, Footlocker and practice routes. The front CLI does not invoke the archived natural-render handoff. Recomputed the two Fraser pad-edge losses (385 and 133 exact RGB pixels per wipe) and confirmed stale inspection hashes on Fraser RE-082 and Baldwin. Diagram, replay inventory and ranked defects are in shared `RE-105/`; crop proof is in private `ourlian-review/RE-105/`.
 - RE-104: report-only Fraser paint-evidence audit on 456 pieces and 97 whole markings with two blind Claude Code reviewers. Below-threshold lightness and the pavement gate both caused measured misses; 0 of 35 agreed-paint pieces tagged blue exceeded the threshold. Geometry attribution stayed on HOLD: the local search recovered 18 of 20 planted offsets but accepted 2 of 20 decoys. See shared `RE-104/report.md` and private review `RE-104/`.
@@ -224,7 +228,6 @@
 - RE-100: added an opt-in camera-scaled paint gate for changed line traces. On stored Fraser traces, all 118 changes were rejected for lack of qualifying paint evidence; 92 shared corners passed and the gate-off render matched RE-097 byte for byte. Verdict HOLD. See shared `RE-100/report.md` and `RE-100/chat/`.
 - RE-098: diagnostic-only line-level paint comparison found 14 observed stroke candidates but noisy multi-foot assignments; no paint ranking was established. See shared `RE-098/report.md`.
 - RE-097: froze the RE-087 fresh render and tested sign-area, accessible-colour, stray-line and cart-corral changes. Baseline SHA-256: `2f5cfb7d0e6d262073c247f5b31e08cc677d644d64e5ac98576bae944d0f910d`. See shared `RE-097/report.md`.
-- RE-096: traced nine seeded Fraser poles; car overlap fell, but paint overlap increased and endpoints/hardware were missed. Six vision sessions, zero generations. See shared `RE-096/report.md`.
 
 ## Earlier sector experiments
 
