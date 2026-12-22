@@ -21,3 +21,15 @@ Use `--prior FILE --lot MASK --sectors POLYGONS.json` for independent strip-dete
 ```bash
 python -m unittest pipeline.v3.lines.magnet.test_magnet -v
 ```
+
+## Aerial-first placement (off by default, RE-107)
+
+`--aerial-first TRACE` skips the merge and places a one-to-one aerial trace on the photo as whole groups
+(`lines/onetoone/place.py`). It needs `--map --lot --objects --wires`; `--prior RESULT` is the placement kept for groups the
+photo cannot prove. Without the switch the output is byte-identical to before.
+
+- A row, its zones and the arrows beside it are one group. Paint slides toward or away from the camera by pavement height, so all
+  groups share one smooth height surface, read from the photo's own lines, stripes, blue paint and arrows.
+- A move past the usual cap needs two kinds of paint that agree within 1 ft. Otherwise the group keeps the `--prior` marks.
+- Lines are cut where a building hides the ground, never for missing paint. Paint only the photo shows keeps the `--prior` mark.
+- `magnet_log.json` holds the left-out check; `ledger.json` lists each group's move, evidence and status.

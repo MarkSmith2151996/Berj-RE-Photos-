@@ -53,8 +53,15 @@ def run(a):
             raise ValueError('Mask and photo shapes differ')
         block = blocked_masks((0,0,dims[1],dims[0]),cls,wires,objects)
         hidden = hard | np.logical_or.reduce(list(block.values())) | (cls == CODE['ground_fixture'])
+        if a.aerial_first:
+            from ..onetoone.place import run as aerial_first
+            focal = take(a.camera)['placement']['camera']['focal_px']
+            open_lot = lot | (cls == CODE['pavement'])
+            return aerial_first(a,photo,(open_lot & ~hidden).astype(np.uint8),open_lot,focal,ground.h,put)
         evidence = PaintMap(photo,ground,a.frame,s,(lot,hidden))
     else:
+        if a.aerial_first:
+            raise SystemExit('--aerial-first needs the pavement masks: --map, --lot, --objects, --wires')
         evidence = PaintMap(photo,ground,a.frame,s)
     drone = read_lines(take(a.drone),'drone',grids=not a.explicit_drone_only)
     if a.retraces:
@@ -98,6 +105,8 @@ def main():
     for name in ('settings','coarse-aerial','retraces','map','lot','objects','wires','hard','prior','sectors','pictures','cards'):
         p.add_argument('--'+name,type=Path)
     p.add_argument('--frame',type=int,nargs=4,metavar=('X0','Y0','X1','Y1'))
+    p.add_argument('--aerial-first',type=Path,metavar='TRACE',help='Off by default. Place this one-to-one overhead trace as whole '
+                   'groups instead of merging traces (lines/onetoone); --prior is then the placement kept for unproven groups')
     p.add_argument('--explicit-drone-only',action='store_true',help='Replay a trace using only explicit strokes, no grid expansion')
     a = p.parse_args()
     if a.frame and (a.frame[0]>=a.frame[2] or a.frame[1]>=a.frame[3]):

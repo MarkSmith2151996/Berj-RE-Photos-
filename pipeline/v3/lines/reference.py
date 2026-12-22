@@ -87,22 +87,54 @@ def stitch(shots, ft, info):
     if (right-left)*(bottom-top) > 24_000_000: raise ValueError('Screenshot grid too large')
     image = np.zeros((bottom-top,right-left,3),np.uint8)
     score = np.zeros(image.shape[:2],np.float32)
-    for x,y,a in shots:
+    seams=[]
+    for index,(x,y,a) in enumerate(shots):
+        # Compare original shot pairs before compositing replaces either side.
+        for other_x,other_y,other in shots[:index]:
+            ox0=max(x,other_x); oy0=max(y,other_y)
+            ox1=min(x+a.shape[1],other_x+other.shape[1])
+            oy1=min(y+a.shape[0],other_y+other.shape[0])
+            if ox1-ox0<32 or oy1-oy0<32:
+                continue
+            cx=(ox0+ox1)//2; cy=(oy0+oy1)//2
+            x0=max(ox0,cx-128); x1=min(ox1,cx+128)
+            y0=max(oy0,cy-128); y1=min(oy1,cy+128)
+            first=cv.cvtColor(other[y0-other_y:y1-other_y,x0-other_x:x1-other_x],cv.COLOR_BGR2GRAY).astype('float32')
+            second=cv.cvtColor(a[y0-y:y1-y,x0-x:x1-x],cv.COLOR_BGR2GRAY).astype('float32')
+            shift,response=cv.phaseCorrelate(first,second)
+            seams.append(dict(offset_px=list(shift),response=float(response),
+                              mean_absolute_difference=float(np.abs(first-second).mean()),
+                              overlap_px=[ox1-ox0,oy1-oy0]))
         h,w = a.shape[:2]; x-=left; y-=top
         win = 1+np.minimum(np.minimum(np.arange(h), np.arange(h)[::-1])[:,None],
                            np.minimum(np.arange(w), np.arange(w)[::-1]))
-        box = np.s_[y:y+h,x:x+w]; take = score[box] < win
+        box = np.s_[y:y+h,x:x+w]
+        take = score[box] < win
         image[box][take]=a[take]; score[box][take]=win[take]
     if not score.all(): raise ValueError('Screenshot grid has gaps')
+    info['shot_seams']=seams
     return Reference(image,ft,(left*ft,-top*ft),info)
 
 
-def google(cdp, lat, lon, width_ft, height_ft, zoom=21):
-    """Capture through the caller's dedicated Custodian-provisioned Chrome."""
-    from playwright.sync_api import sync_playwright
+def google(cdp, lat, lon, width_ft, height_ft, zoom=21, device_scale_factor=1, area_offset_ft=(0, 0),
+           shot_dir=None):
+    """Capture through the caller's dedicated Custodian-provisioned Chrome.
+
+    `shot_dir` optionally keeps every finished shot (and a screenshot of the page
+    at any failure), so a retry continues from the last good shot.
+    """
+    from playwright.sync_api import TimeoutError as TimeoutError_, sync_playwright
+    if device_scale_factor not in (1, 2):
+        raise ValueError('Google device scale factor must be 1 or 2')
+    east, north = map(float, area_offset_ft)
+    if not all(map(math.isfinite, (east, north))):
+        raise ValueError('Invalid Google area offset')
+    shots_at = Path(shot_dir) if shot_dir is not None else None
+    if shots_at: shots_at.mkdir(parents=True,exist_ok=True)
     with sync_playwright() as pw:
         browser = pw.chromium.connect_over_cdp(cdp, timeout=10000)
-        page = browser.contexts[0].new_page()
+        context = browser.new_context(viewport={'width':1280,'height':940}, device_scale_factor=device_scale_factor)
+        page = context.new_page()
         try:
             page.set_default_timeout(7000)
             page.set_viewport_size({'width':1280,'height':940})
@@ -116,7 +148,15 @@ def google(cdp, lat, lon, width_ft, height_ft, zoom=21):
                     raise ValueError(f'Google Maps challenge at {page.url}')
                 if not response or response.status >= 400:
                     raise ValueError(f'Google Maps HTTP {response.status if response else "no response"}: {page.url}')
-                page.get_by_role('button',name='Layers',exact=True).first.wait_for()
+                # Google Maps can finish loading the canvas well after DOMContentLoaded,
+                # and now and then a load never gets its controls: reload once.
+                layers = page.get_by_role('button',name='Layers',exact=True).first
+                try:
+                    layers.wait_for(timeout=25000)
+                except TimeoutError_:
+                    if shots_at: page.screenshot(path=str(shots_at/f'no-layers-{len(shots)}.png'),timeout=10000)
+                    page.reload(wait_until='domcontentloaded',timeout=30000)
+                    layers.wait_for(timeout=45000)
             def configure():
                 for label in ('Globe view','Labels'):
                     setting = page.locator('button[aria-checked]').filter(has_text=label).first
@@ -137,8 +177,16 @@ def google(cdp, lat, lon, width_ft, height_ft, zoom=21):
             for iy in ys:
                 for ix in xs:
                     x,y=ix*step_x,iy*step_y
-                    lon2=(cx+x/256)/scale*360-180
-                    lat2=math.degrees(math.atan(math.sinh(math.pi*(1-2*(cy+y/256)/scale))))
+                    place=((x-320)*device_scale_factor,(y-335)*device_scale_factor)
+                    kept=shots_at/f'shot-{iy}-{ix}.png' if shots_at else None
+                    want=[lat,lon,zoom,device_scale_factor,x,y,east,north]
+                    if kept and kept.exists() and kept.with_suffix('.json').exists():
+                        saved=json.loads(kept.with_suffix('.json').read_text())
+                        if saved['request']==want:
+                            shots.append((*place,_decode(kept.read_bytes()))); observations.append(saved['seen'])
+                            continue
+                    lon2=(cx+(x+east/ft)/256)/scale*360-180
+                    lat2=math.degrees(math.atan(math.sinh(math.pi*(1-2*(cy+(y-north/ft)/256)/scale))))
                     navigate(lat2,lon2)
                     configure()
                     page.get_by_role('button',name=re.compile(r'^\d[\d,.]*\s*(ft|m|km|mi)$')).first.wait_for()
@@ -149,11 +197,22 @@ def google(cdp, lat, lon, width_ft, height_ft, zoom=21):
                     if abs(observed/ft-1)>.12: raise ValueError(f'Google scale mismatch: expected {ft:.4f}, measured {observed:.4f} ft/px')
                     if page.locator('button[aria-checked]').filter(has_text='Labels').first.get_attribute('aria-checked')!='false':
                         raise ValueError('Google labels re-enabled during grid capture')
-                    a=_decode(page.screenshot(clip=clip, scale='css',timeout=10000))
-                    shots.append((x-320,y-335,a)); observations.append(dict(offset=[x,y],ruler_ft_px=observed,url=page.url))
-            return stitch(shots,ft,dict(source='google',zoom=zoom,pixel_ft=ft,native_gsd_ft=None,shots=observations))
+                    a=_decode(page.screenshot(clip=clip, scale='device',timeout=10000))
+                    if a.shape[:2] != (670*device_scale_factor,640*device_scale_factor):
+                        raise ValueError('Google screenshot device scale mismatch')
+                    shots.append((*place,a))
+                    observations.append(dict(offset=[x,y],ruler_ft_per_css_px=observed,
+                                             ruler_ft_px=observed/device_scale_factor,url=page.url))
+                    if kept:
+                        if not cv.imwrite(str(kept),a): raise OSError('Could not cache Google shot')
+                        kept.with_suffix('.json').write_text(json.dumps({'request':want,'seen':observations[-1]}))
+            result=stitch(shots,ft/device_scale_factor,dict(source='google',zoom=zoom,
+                pixel_ft=ft/device_scale_factor,device_scale_factor=device_scale_factor,
+                area_offset_ft=[east,north],shot_cap=63,native_gsd_ft=None,shots=observations))
+            result.origin=(result.origin[0]+east,result.origin[1]+north)
+            return result
         finally:
-            page.close()
+            context.close()
 
 
 def location(original: Path, center=None, address=None, cdp=None):

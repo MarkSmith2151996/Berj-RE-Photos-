@@ -73,6 +73,7 @@
 
 ## File Map
 
+
 - `pipeline/v3/define/`: standalone CPU-only outlines from a native scene box, daylight photo and stored body mask. GrabCut and connected Lab growth return a box-local mask, edge-support confidence and exclusion counts. See [README](pipeline/v3/define/README.md).
 - `pipeline/v3/define/poles.py`: standalone shaft fit from paired photo edges and grouped protection seeds, with optional point-polygon snapping. See [POLES.md](pipeline/v3/define/POLES.md).
 - `pipeline/v3/toolbox/`: Python `Editor` and `replay` (`editor.py`), GIMP/Resynthesizer adapter and donor ring (`heal.py`), CLI (`__main__.py`), synthetic containment tests (including real batch heal), and engine setup in `README.md`.
@@ -83,6 +84,7 @@
 - `pipeline/v3/lines/replay/extend.py`: extends a frozen replay trace with traces of more screenshots in ground feet. The base keeps every mark, added strokes fill in outside its coverage, overlapping frames are deduplicated, groups crossing an edge are joined, and agreement within 1 ft and 5 degrees is measured. `test_extend.py` covers it.
 
 - `pipeline/v3/lines/magnet/`: whole-image pose search, stripe clipping, merge, vector ledger, detector audit, and blind-sector cards. See its `README.md` for the CLI. `merge.py` holds the RE-085 join rule (per straight segment: length-weighted fit through same-line drone pieces, whole line projected onto it, corners kept joined, short same-line fragments folded in, links across aerial breaks unless the break is clear pavement with no paint, fallback to the old rule with a logged reason); its settings (`merge_rule`, `min_piece_ft`, `max_angle_deg`, `straight_tol_ft`, `link_gap_ft`) live in `align.py`'s `Settings`. `test_magnet.py` `JoinTest` covers it. `rows.py` holds the RE-086 row-follow step (`decide`, `solve`, `apply`, `fine_tune`), called from `merge.follow_rows`; it reuses the join's `same_line` and `segment_fits`, records each group's action in `magnet_log.json` `groups[g].row_follow` and `ledger.json` `rows`; settings `row_follow`, `row_agree_ft`, `row_agree_deg`, `row_follow_max_ft`, `row_stretch_spread`, `fine_tune_ft`, `fine_tune_deg` in `align.Settings`; `test_magnet.py` `RowFollowTest` covers it. RE-087's `join_angle` (`align.Settings`; `merge.at_angle`, `merge.row_direction`, `place(..., fixed)`, `link_and_fold(..., direction)`) is covered by `JoinAngleTest`.
+- `pipeline/v3/lines/onetoone/`: RE-107 one-to-one trace tools. `paint.py` measures the painted centre across a line at native scale (yellow/white and blue apart, pavement mask from the image itself, one reader for aerials and one for an oblique photo); `fit.py` fits strokes with held-out 2 ft blocks and settles ends; `surface.py` is one smooth pavement-height surface plus the camera's foot, which explains why aerial lines slide toward or away from the camera on the photo; `place.py` places an aerial trace on a photo as whole groups. Called only by the magnet's `--aerial-first TRACE` (off by default; needs `--map --lot --objects --wires`, optional `--prior` for groups it cannot prove). `test_onetoone.py` covers it.
 - `pipeline/v3/lines/anchored/`: guarded local camera correction plus trace-finishing helpers (RE-084). `camera.py` takes anchors only where the drone and the photo both show the paint: the magnet's own widened group fits, then stroke offsets on visible pavement (made 2-D at paint ends and curb corners). It fits a Wendland-weighted displacement field in ground feet that fades to zero away from anchors, and guards it with seeded held-out folds per linked area plus a no-worse check on a protected area. `apply` moves each selected group rigidly by its support-weighted field value. `finish.py` holds the focused retrace of handicap, curved and sign zones (stalls locked), the review rules A/B/C (a divider stops at a wedge, one colour per row, handicap outline and stripe family), out-of-scope restore, and the per-row colour decision with an optional site palette. `paint_gate.py` adds an opt-in, camera-uncertainty-scaled line-to-paint check with one-to-one hard-gated matches and cross-group shared-corner rollback; without `--paint-gate`, it byte-copies its candidate. CLI: `python -m pipeline.v3.lines.anchored fit|apply`, `python -m pipeline.v3.lines.anchored.finish retrace|review|rules|colour`, and `python -m pipeline.v3.lines.anchored.paint_gate`. `test_anchored.py` and `test_paint_gate.py` cover it.
 
 - `pipeline/v3/lines/{twolayer,twolayer_run}.py`: same-line matching, compact camera correction, blind row guard and shared vector exports. `TWOLAYER.md` documents the private-input CLI.
@@ -212,6 +214,8 @@
 
 ## Last 10 Changes
 
+
+- RE-107: Fraser aerial trace redrawn 1:1 on the sharp Google sheet: 462 of 471 visible lines at 92% or better held out (FAIL under the every-line rule; blue is unproven). New `lines/onetoone/` and the magnet's off-by-default `--aerial-first TRACE` place it on the photo as whole groups: 193 of 213 visible lines on their paint against 103 of 214 for RE-087 (placement also FAIL). Switch-off output is byte-identical. `reference.google` now waits longer for the Layers button, reloads once and caches shots. See shared `RE-107/report.md` and private review `RE-107/`.
 - RE-106: report-only limited clear failed Fraser, Eastpointe and Baldwin. All three clears replayed byte-for-byte and all nine variants preserved daylight outside their masks. Both blind reviewers preferred current on each and frozen RE-055 on Baldwin. Shadows, tonal outlines and broken fixtures remain. See shared `RE-106/report.md` and private review `RE-106/`.
 - RE-105: report-only audit of stored Fraser, Baldwin, Footlocker and practice routes. The front CLI does not invoke the archived natural-render handoff. Recomputed the two Fraser pad-edge losses (385 and 133 exact RGB pixels per wipe) and confirmed stale inspection hashes on Fraser RE-082 and Baldwin. Diagram, replay inventory and ranked defects are in shared `RE-105/`; crop proof is in private `ourlian-review/RE-105/`.
 - RE-104: report-only Fraser paint-evidence audit on 456 pieces and 97 whole markings with two blind Claude Code reviewers. Below-threshold lightness and the pavement gate both caused measured misses; 0 of 35 agreed-paint pieces tagged blue exceeded the threshold. Geometry attribution stayed on HOLD: the local search recovered 18 of 20 planted offsets but accepted 2 of 20 decoys. See shared `RE-104/report.md` and private review `RE-104/`.
@@ -221,7 +225,6 @@
 - RE-098: diagnostic-only line-level paint comparison found 14 observed stroke candidates but noisy multi-foot assignments; no paint ranking was established. See shared `RE-098/report.md`.
 - RE-097: froze the RE-087 fresh render and tested sign-area, accessible-colour, stray-line and cart-corral changes. Baseline SHA-256: `2f5cfb7d0e6d262073c247f5b31e08cc677d644d64e5ac98576bae944d0f910d`. See shared `RE-097/report.md`.
 - RE-096: traced nine seeded Fraser poles; car overlap fell, but paint overlap increased and endpoints/hardware were missed. Six vision sessions, zero generations. See shared `RE-096/report.md`.
-- RE-095: tested CPU box outlines on Fraser and Baldwin; the candidate missed fixture detail and was not wired in. See shared `RE-095/report.md`.
 
 ## Earlier sector experiments
 
@@ -307,6 +310,8 @@
 - `CT-039`: scaffolded the repository with README, STATUS, agent prompts, edit schema, setup guide, `.gitignore`, and bootstrap script for GIMP MCP worker setup.
 
 ## Known Issues
+
+- RE-107: blue paint scores on the Fraser aerial are unproven (85% cold agreement, 92% needed), and the blind inventory misses about half of removed blue lines. Thirteen marking groups, mostly rear and outparcel, can't be proven on the drone photo and keep RE-087's marks when `--aerial-first` is on.
 
 - RE-100: the opt-in line gate is implemented and byte-verified off, but the stored Fraser detector set matched none of 118 changed line records. Keep it off for production decisions until the visible paint detector is independently reviewed and calibrated; the Fraser comparison remains HOLD.
 
