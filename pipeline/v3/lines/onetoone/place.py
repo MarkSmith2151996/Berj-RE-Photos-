@@ -344,7 +344,7 @@ def better_symbols(result, today, photo, reach_ft=3., gain=1.15):
         dict(m, kept='the photo shows this symbol better') for ms in swap.values() for m in ms]
 
 
-def place(marks, photo, foot, height, s, today=None, aerial_ft=None, ground=None):
+def place(marks, photo, foot, height, s, today=None, aerial_ft=None, ground=None, decision=None):
     """Returns (result marks, group records, summary, surface). ``aerial_ft``: the aerial's own pixel size;
     ``ground``: 1 where the photo shows the lot's ground or something standing on it that is not a building."""
     size = photo.im.shape[1::-1]
@@ -352,6 +352,7 @@ def place(marks, photo, foot, height, s, today=None, aerial_ft=None, ground=None
     def inside(p):              # any real stretch of it: a long row line may leave the picture at one end
         u = photo.px(walk(p, 0)[1])
         return ((u > 5) & (u < np.array(size)-5)).all(1).mean() > .1
+    off_photo = [m for m in marks if not inside(m['pts'])] if decision is not None else []
     marks = [m for m in marks if inside(m['pts'])]
     if not marks:
         raise ValueError('No mark of the aerial trace falls inside the photo')
@@ -386,7 +387,8 @@ def place(marks, photo, foot, height, s, today=None, aerial_ft=None, ground=None
             m, f = next(m for m in marks if m['id'] == i), final[i]
             pts = surface.push(arrow_outline(m['pts'])) if m['kind'] == 'arrow' else f['pts']
             seen = f['seen'] if f['seen'] is not None else i in rows
-            parts = [pts] if ground is None else in_view(photo, ground, pts, color=None if m['kind'] in GLYPHS else m['color'])
+            parts = [pts] if ground is None or decision is not None else in_view(
+                photo, ground, pts, color=None if m['kind'] in GLYPHS else m['color'])
             if m['kind'] in GLYPHS and sum(map(length, parts)) < .6*length(pts):
                 parts = []
             whole = len(parts) == 1 and abs(length(parts[0])-length(pts)) < .2
@@ -396,13 +398,15 @@ def place(marks, photo, foot, height, s, today=None, aerial_ft=None, ground=None
                 result.append(dict(kind=m['kind'], group=m['marking'], group_move=dict(group=g['id'], move_ft=g['move_ft']),
                                    tag='both' if seen else 'aerial-only', sources=[dict(id=i, layer='aerial', source='aerial')],
                                    ground_ft=part.tolist(), drone_share=f['share']))
+                if decision is not None:
+                    result[-1].update(color=m['color'], aerial_unseen=not m['aerial'])
     placed = [LineString(m['ground_ft']) for m in result]
     if today is not None and kept:
         unproven = {i for g in records if g['status'] == 'unproven' for i in g['marks']}
         kept = {j for j in kept if stands_for(today[j], marks, final) in unproven}
         cover = shapely.union_all(placed).buffer(1.) if placed else shapely.Point(0, 0).buffer(0)
         result.extend(dict(today[j], kept='unproven group') for j in sorted(kept) if old[j].intersection(cover).length < .5*old[j].length)
-    if today is not None:
+    if today is not None and decision is None:
         result = better_symbols(result, today, photo)
         # paint only the photo shows (under a tree, a car or a sign on the aerial) keeps today's mark
         placed = [LineString(m['ground_ft']) for m in result]
@@ -422,6 +426,12 @@ def place(marks, photo, foot, height, s, today=None, aerial_ft=None, ground=None
     for n, m in enumerate(result):
         m['id'] = f'line-{n+1:04d}'
         m['photo_px'] = photo.px(np.asarray(m['ground_ft'], float)).tolist()
+    keep = None
+    if decision is not None:
+        from ..line_keep import cut, refine
+        refused = [cut(m['id'], m['pts'], decision.camera, 'outside placement frame', 'aerial placement') for m in off_photo]
+        refined = refine(dict(marks=result), decision, today or (), prior_cuts=refused)
+        result, keep = refined['marks'], refined['line_keep']
     lines = [f for f in final.values() if f['seen']]
     summary = dict(settings=asdict(s), marks_in_photo=len(marks), seeds=seeds, smooth=smooth, left_out_check=check,
                    drone_visible=len(lines), at_target=sum(f['share'] >= s.target for f in lines),
@@ -430,10 +440,12 @@ def place(marks, photo, foot, height, s, today=None, aerial_ft=None, ground=None
                    groups=dict(Counter(g['status'] for g in records)))
     per_line = {i: dict(share=f['share'], surface_only=f.get('ride'), how=f.get('how'), tol_in=None if not f.get('tol_ft') else
                         round(f['tol_ft']*12, 2), seen_ft=f.get('seen_ft')) for i, f in final.items()}
+    if keep is not None:
+        summary['line_keep'] = keep
     return result, records, dict(summary, lines=per_line), surface
 
 
-def run(a, photo_im, mask, ground, focal_px, homography, put):
+def run(a, photo_im, mask, ground, focal_px, homography, put, decision=None):
     """Entry for the magnet switch: writes result.json, ledger.json and magnet_log.json to ``a.out``."""
     s = Settings()
     doc = json.loads(a.aerial_first.read_text())
@@ -441,10 +453,11 @@ def run(a, photo_im, mask, ground, focal_px, homography, put):
     foot, height = camera_foot(homography, focal_px, photo_im.shape[1::-1])
     photo = Photo(photo_im, homography, mask)
     today = json.loads(a.prior.read_text())['marks'] if a.prior else None
-    result, records, summary, surface = place(marks, photo, foot, height, s, today, doc.get('feet_per_pixel'), ground)
+    result, records, summary, surface = place(marks, photo, foot, height, s, today, doc.get('feet_per_pixel'), ground, decision)
     a.out.mkdir(parents=True, exist_ok=True)
     counts = dict(Counter(m['tag'] for m in result))
-    put(a.out/'result.json', dict(frame_photo_px=a.frame, marks=result, counts=counts))
+    keep = summary.pop('line_keep', None)
+    put(a.out/'result.json', dict(frame_photo_px=a.frame, marks=result, counts=counts, **({'line_keep': keep} if keep else {})))
     put(a.out/'ledger.json', dict(inputs=[dict(id=m['id'], source='aerial') for m in marks], groups=records))
     put(a.out/'magnet_log.json', dict(aerial_first=True, summary=summary, surface=surface.record()))
     print(counts, {k: v for k, v in summary.items() if k not in ('settings', 'lines')}, flush=True)

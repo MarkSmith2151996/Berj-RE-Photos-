@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 
 PALETTE_BGR = {'yellow': (95, 190, 228), 'blue': (175, 105, 45)}   # sunlit paint; never sampled from the dusk photo
+NEUTRAL_BGR = (218, 218, 218)
 WIDTH_IN = 4.
 
 
@@ -51,9 +52,10 @@ def from_photo_marks(path, ground):
     return out
 
 
-def save(path, marks, ground, note=''):
+def save(path, marks, ground, note='', line_keep=None):
     Path(path).write_text(json.dumps(dict(frame='ground feet; photo = ground_to_photo @ [x, y, 1]',
-                                          ground_to_photo=ground.h.tolist(), note=note, marks=marks), indent=1))
+                                           ground_to_photo=ground.h.tolist(), note=note, marks=marks,
+                                           **({'line_keep': line_keep} if line_keep is not None else {})), indent=1))
 
 
 def load(path):

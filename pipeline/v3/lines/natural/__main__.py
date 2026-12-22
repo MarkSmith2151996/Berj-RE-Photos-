@@ -59,6 +59,7 @@ def main(argv=None):
                         'classes plus open pavement beyond them under the placed marks (natural/surface.py); needs '
                         '--photo and --map. off = the lot outline only (as before)')
     r.add_argument('--flat', action='store_true', help='no wear: the fresh preset (RE-087 flag)')
+    r.add_argument('--line-keep', action='store_true', help='Use the exact placement ground receipt embedded in --marks')
     r.add_argument('--name', default='render')
     r.add_argument('--out', type=Path, required=True)
 
@@ -104,9 +105,17 @@ def main(argv=None):
             photo = cv.imread(str(a.photo))
             if photo is None: p.error(f'photo not readable: {a.photo}')
             cls = read_map(a.map) if a.map else None
+        keep = None
+        if a.line_keep:
+            marks_doc = json.loads(a.marks.read_text())
+            keep = marks_doc.get('line_keep')
+            if not keep:
+                p.error('--line-keep needs marks prepared by natural magnet --line-keep')
+            if not np.allclose(g.h, marks_doc['ground_to_photo'], rtol=0, atol=1e-8):
+                p.error('--line-keep: marks camera does not match render camera')
         render(a.slab, mk.load(a.marks), g, lot, a.out, objects=obj, wires=wires, extra_pavement=extra,
                worn=lk.wear, name=a.name, look=lk if lk.visibility else None, photo=photo, cls_map=cls,
-               pavement_ground=pg)
+               pavement_ground=pg, line_keep=keep)
         print('wrote', a.out); return
 
 

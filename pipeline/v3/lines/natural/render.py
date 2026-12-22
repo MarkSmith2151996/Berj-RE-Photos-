@@ -57,7 +57,7 @@ def pavement_mask(lot, extra=None):
 
 def render(slab_path, marks, ground, lot, out, objects=None, wires=None, extra_pavement=None, worn=True,
            frame=None, name='render', preview=2048, log=print, look=None, photo=None, cls_map=None,
-           pavement_ground=False):
+           pavement_ground=False, line_keep=None):
     """Draw `marks` on the slab. objects/wires: float32 0-1 alpha (on top of paint). Writes files under `out`.
 
     look: a `visibility.Look` (preset and visibility switch). None keeps the RE-087 renderer: `worn` picks its worn
@@ -78,6 +78,14 @@ def render(slab_path, marks, ground, lot, out, objects=None, wires=None, extra_p
     log(f'sheet {frame.w}x{frame.h} px at {frame.res:.3f} ft/px; look {lk.meta()}')
     receipt = dict(look=lk.meta())
     keep = cv.GaussianBlur(pav.astype(np.float32), (0, 0), .7)
+    if line_keep is not None:
+        from ..line_keep import restore_ground
+        if pavement_ground or extra_pavement is not None:
+            raise ValueError('line keep requires the shared ground decision, not a second pavement mask')
+        retained = restore_ground(lot, line_keep['ground'])
+        # Retain the original edge weights inside the common ground. Explicitly refused pixels cannot leak paint.
+        keep[retained & ~pav] = 1.
+        keep[~retained] = 0.
     if objects is not None: keep *= 1 - np.clip(objects, 0, 1)
     if wires is not None: keep *= 1 - np.clip(wires, 0, 1)
     min_px = ppf = ground_bands = None
@@ -149,6 +157,11 @@ def render(slab_path, marks, ground, lot, out, objects=None, wires=None, extra_p
         receipt['contrast'] = dict(boost=lk.boost, max_lift=lk.max_lift)
         del ppf
     res, lay = paint.compose(slab, al, keep, pav, opacity=lk.opacity, gain=gain)
+    if line_keep is not None:
+        from ..line_keep import painter_cuts
+        cuts = painter_cuts(marks, ground, retained, lay, objects, wires)
+        (out / f'{name}_cuts.json').write_text(json.dumps(dict(placement=line_keep['placement'], painter=cuts), indent=1))
+        receipt['line_keep'] = {k: v for k, v in cuts.items() if k != 'cuts'}
     cv.imwrite(str(out / f'{name}.png'), res, [cv.IMWRITE_PNG_COMPRESSION, 3])
     s = preview / shape[1]
     cv.imwrite(str(out / f'{name}_{preview}.jpg'), cv.resize(res, None, fx=s, fy=s, interpolation=cv.INTER_AREA), [cv.IMWRITE_JPEG_QUALITY, 92])
@@ -160,7 +173,7 @@ def render(slab_path, marks, ground, lot, out, objects=None, wires=None, extra_p
         cv.imwrite(str(out / f'{name}_{nm}_layer.png'), rgba, [cv.IMWRITE_PNG_COMPRESSION, 3])
         layers.append(dict(name=nm, path=f'{name}_{nm}_layer.png'))
     doc = dict(order='bottom to top', layers=layers, sheet=frame.meta())
-    if look is not None or pavement_ground:
+    if look is not None or pavement_ground or line_keep is not None:
         doc['render'] = receipt
     (out / f'{name}_layers.json').write_text(json.dumps(doc, indent=1, default=lambda o: o.tolist() if hasattr(o, 'tolist') else str(o)))
     return res, al

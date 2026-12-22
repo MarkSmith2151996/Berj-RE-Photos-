@@ -63,12 +63,16 @@ def inherited(mark, index):
     return dict(color=None, row=None, zone=None, source=None)
 
 
-def colour_doc(result, index):
+def colour_doc(result, index, line_keep=False):
     """A replay-schema document in photo pixels for `replay.colour.label` / `anchored.finish.row_colours`: one line per
     result mark (its `photo_px`, kind, inherited colour, row and zone) and one zone record per zone; no grids."""
     lines, zones = [], {}
     for m in result['marks']:
         rec = inherited(m, index)
+        if line_keep:
+            rec['color'] = m.get('color') or rec['color']
+            if m['kind'] in ('stripe', 'zone_edge') and rec['zone'] is None:
+                rec['zone'] = m.get('group')
         line = dict(id=m['id'], kind=m['kind'], points=m['photo_px'], color=rec['color'], group=m['group'])
         if rec['row']:
             line['row'] = rec['row']
@@ -175,7 +179,7 @@ def zone_colour_overrides(doc, meas, palette):
     return out
 
 
-def colour_marks(image, result, index, settings=None):
+def colour_marks(image, result, index, settings=None, line_keep=False, neutral_paint=False):
     """Colour per mark from the photo: RE-067's line labeller, then RE-084's rule B (one colour per row from its
     best-visible paint; a row with no clear paint keeps its inherited majority, i.e. the aerial's where the drone
     shows none), with the measured palette. Returns ({mark id: colour}, ledger)."""
@@ -183,10 +187,10 @@ def colour_marks(image, result, index, settings=None):
     from ..replay.colour import label
 
     s = settings or Settings()
-    doc = colour_doc(result, index)
+    doc = colour_doc(result, index, line_keep)
     _, meas = label(image, doc)
     _, first = row_colours(image, doc, s)
-    palette = measured_palette(meas, first['rows'])
+    palette = measured_palette(meas, first['rows'], tuple(mk.PALETTE_BGR)+('white',) if neutral_paint else tuple(mk.PALETTE_BGR))
     neutral = measured_neutral(first['rows'], palette)
     labelled, ledger = row_colours(image, doc, s, palette=tuple(palette), neutral_as=neutral)
     colours = {l['id']: l['color'] for l in labelled['lines']}
@@ -202,6 +206,28 @@ def colour_marks(image, result, index, settings=None):
         if colours.get(i) != c:
             zone_changes[i] = dict(before=colours.get(i), colour=c, why=why)
             colours[i] = c
+    if line_keep:
+        # Every explicit marking gets one reading. Count paint evidence, not trace labels.
+        by_zone = {}
+        for line in doc['lines']:
+            if line.get('zone') and line['kind'] in ('stripe', 'zone_edge'):
+                by_zone.setdefault(line['zone'], []).append(line['id'])
+        for zone, ids in by_zone.items():
+            votes = Counter()
+            for i in ids:
+                entry = meas['lines'].get(i, {})
+                c = entry.get('measured_color')
+                if c in palette:
+                    votes[c] += entry.get('samples', 0)
+            if not votes or sum(votes.values()) == 0:
+                votes = Counter(colours.get(i) for i in ids if colours.get(i) in palette)
+            if not votes:
+                continue
+            c = votes.most_common(1)[0][0]
+            for i in ids:
+                if colours.get(i) != c:
+                    zone_changes[i] = dict(before=colours.get(i), colour=c, why=f'one measured colour for marking {zone}')
+                    colours[i] = c
     rows = {}
     for l in doc['lines']:
         if l.get('row') in ledger['rows']:
@@ -214,7 +240,7 @@ def colour_marks(image, result, index, settings=None):
         table.append(dict(row=rid, before=before, measured=r['measured'], colour=r['colour'], why=r['why'],
                           changed=set(before) != {r['colour']}, votes=r['votes'], samples=r['samples'],
                           marks=rows.get(rid, {}).get('marks', [])))
-    unresolved = sorted({c for c in colours.values() if c not in palette})
+    unresolved = sorted({c for c in colours.values() if c not in palette and not (neutral_paint and c == 'white')})
     return colours, dict(palette=palette, palette_rule=measured_palette.__doc__.split('\n\n')[1].strip(),
                          neutral_as=neutral, neutral_rule=measured_neutral.__doc__.split('\n\n')[1].strip(),
                          parts=part_changes, part_rule=part_colours.__doc__.split('\n\n')[1].strip(),
@@ -230,7 +256,7 @@ def _closed(pts, tol=1e-6):
     return len(p) >= 4 and float(np.linalg.norm(p[0]-p[-1])) <= tol
 
 
-def from_magnet(result, colours, index=None, width_in=mk.WIDTH_IN):
+def from_magnet(result, colours, index=None, width_in=mk.WIDTH_IN, neutral_paint=False):
     """Renderer marks (ground feet) from a magnet `result.json`, one per overlay mark, at the overlay's own geometry.
 
     stall lines, dividers and zone edges -> 'line'; stripes -> 'stripe'; a closed arrow -> 'fill'; any other glyph
@@ -240,7 +266,7 @@ def from_magnet(result, colours, index=None, width_in=mk.WIDTH_IN):
     out = []
     for m in result['marks']:
         colour = colours.get(m['id'])
-        if colour not in mk.PALETTE_BGR:
+        if colour not in mk.PALETTE_BGR and not (neutral_paint and colour == 'white'):
             raise ValueError(f"{m['id']}: colour {colour!r} is not a renderer colour {tuple(mk.PALETTE_BGR)}")
         kind = m['kind']
         drawn = 'stripe' if kind == 'stripe' else 'fill' if kind == 'arrow' and _closed(m['ground_ft']) else 'line'
@@ -268,6 +294,10 @@ def main(argv=None):
     p.add_argument('--photo', type=Path, required=True, help='photo in the magnet frame, for colour')
     for name in ('drone', 'aerial', 'coarse-aerial', 'retraces'):
         p.add_argument('--'+name, type=Path, help=f"the magnet's --{name} input (inherited colour, row and zone)")
+    p.add_argument('--line-keep', action='store_true', help='Read or prepare shared ground decision and use marking consensus')
+    p.add_argument('--neutral-paint', action='store_true', help='Permit a measured achromatic palette independently of ground policy')
+    for name in ('lot', 'map', 'objects', 'wires', 'hard', 'supplement'):
+        p.add_argument('--'+name, type=Path, help='Optional line-keep inputs; --lot required for a legacy placement')
     p.add_argument('--out', type=Path, required=True, help='marks JSON')
     p.add_argument('--colour-ledger', type=Path, help='colour ledger JSON (default: next to --out)')
     a = p.parse_args(argv)
@@ -284,11 +314,34 @@ def main(argv=None):
     image = cv.imread(str(a.photo))
     if image is None:
         raise SystemExit(f'Photo not readable: {a.photo}')
-    colours, ledger = colour_marks(image, result, index)
+    decision = None
+    if a.line_keep and ('line_keep' not in result or a.lot):
+        from ..line_keep import GroundDecision, refine
+        from ..magnet.io import read_lines
+        from .render import read_map, read_mask
+        if not a.lot:
+            p.error('--line-keep needs --lot when the result has no ground receipt')
+        decision = GroundDecision(image, ground, read_mask(a.lot), read_map(a.map) if a.map else None,
+                                  *(read_mask(k) if k else None for k in (a.objects, a.wires, a.hard)))
+        if 'line_keep' not in result:
+            more = read(a.supplement)['marks'] if a.supplement else []
+            if a.drone:
+                more += [dict(id=m.id, kind=m.kind, group=m.group, tag='drone-only', ground_ft=m.pts.tolist(),
+                              sources=[dict(id=m.id, layer='drone', source='drone')]) for m in read_lines(read(a.drone), 'drone')]
+            result = refine(result, decision, more)
+        from ..line_keep import cut_report, settle_corners
+        updated, cuts = settle_corners(result['marks'], decision)
+        keep = result['line_keep']
+        result = dict(result, marks=updated, line_keep=dict(keep, placement=cut_report(keep['placement']['cuts']+cuts)))
+    colours, ledger = colour_marks(image, result, index, line_keep=a.line_keep, neutral_paint=a.neutral_paint or a.line_keep)
     if ledger['unresolved']:
         raise SystemExit(f"colours outside the renderer palette: {ledger['unresolved']}")
-    out = from_magnet(result, colours, index)
-    mk.save(a.out, out, ground, note=f'RE-087 magnet overlay {a.result}; colour from {a.photo} (rule B, measured palette)')
+    out = from_magnet(result, colours, index, neutral_paint=a.neutral_paint or a.line_keep)
+    if a.line_keep:
+        from ..line_keep import clean_symbols
+        out, ledger['symbol_measurements'] = clean_symbols(out, image, ground)
+    mk.save(a.out, out, ground, note=f'RE-087 magnet overlay {a.result}; colour from {a.photo} (rule B, measured palette)',
+            line_keep=result.get('line_keep') if a.line_keep else None)
     ledger_path = a.colour_ledger or a.out.with_name(a.out.stem+'_colour.json')
     ledger_path.write_text(json.dumps(ledger, indent=1, default=lambda o: o.tolist() if hasattr(o, 'tolist') else str(o)))
     print(len(out), 'marks ->', a.out, '| palette', ledger['palette'], '| colours', dict(Counter(colours.values())))

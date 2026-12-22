@@ -7,7 +7,7 @@ objects and wires are the slab's own pixels kept on top: where their alpha is 1 
 import cv2 as cv
 import numpy as np
 
-from .marks import PALETTE_BGR
+from .marks import NEUTRAL_BGR, PALETTE_BGR
 
 GAMMA = 2.2
 OPACITY = .92
@@ -42,7 +42,7 @@ def compose(slab, alphas, keep, pavement, layers=None, opacity=OPACITY, gain=Non
     paint_rgb = np.zeros_like(lin)
     for c, a in alphas.items():
         a = np.clip(a, 0, 1) * opacity * keep * through
-        col = (np.array(PALETTE_BGR[c], np.float32) / 255.) ** GAMMA
+        col = (np.array(NEUTRAL_BGR if c == 'white' else PALETTE_BGR[c], np.float32) / 255.) ** GAMMA
         shade = col[None, None, :] * (light * tex)[..., None]
         if gain is not None:
             shade = np.clip(shade + gain[..., None] * (shade - local), 0, 1)

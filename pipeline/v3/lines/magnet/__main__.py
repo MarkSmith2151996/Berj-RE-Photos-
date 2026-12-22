@@ -57,7 +57,11 @@ def run(a):
             from ..onetoone.place import run as aerial_first
             focal = take(a.camera)['placement']['camera']['focal_px']
             open_lot = lot | (cls == CODE['pavement'])
-            return aerial_first(a,photo,(open_lot & ~hidden).astype(np.uint8),open_lot,focal,ground.h,put)
+            decision = None
+            if a.line_keep:
+                from ..line_keep import GroundDecision
+                decision = GroundDecision(photo, ground, lot, cls if a.map else None, objects, wires, hard)
+            return aerial_first(a,photo,(open_lot & ~hidden).astype(np.uint8),open_lot,focal,ground.h,put,decision)
         evidence = PaintMap(photo,ground,a.frame,s,(lot,hidden))
     else:
         if a.aerial_first:
@@ -86,7 +90,20 @@ def run(a):
         m['photo_px'] = ground.to_photo(m['ground_ft']).tolist()
     counts = dict(Counter(m['tag'] for m in result))
     a.out.mkdir(parents=True,exist_ok=True)
-    put(a.out/'result.json',dict(frame_photo_px=a.frame,marks=result,counts=counts))
+    doc = dict(frame_photo_px=a.frame,marks=result,counts=counts)
+    if a.line_keep:
+        from ..line_keep import GroundDecision, cut, refine
+        if a.lot is None:
+            raise ValueError('--line-keep needs --lot')
+        cls, lot, objects, wires, hard = all_masks
+        decision = GroundDecision(photo, ground, lot, cls if a.map else None, objects, wires, hard)
+        have = {m['id'] for m in result}
+        candidates = [dict(id=m.id, kind=m.kind, group=m.group, tag='drone-only', ground_ft=m.pts.tolist(),
+                           sources=[dict(id=m.id, layer='drone', source=m.source)]) for m in drone if m.id not in have]
+        frame_cuts = [cut(m.id, m.pts, ground, 'outside requested frame', 'magnet') for m in d_out+a_out]
+        doc = refine(doc, decision, candidates, prior_cuts=frame_cuts)
+        result = doc['marks']
+    put(a.out/'result.json',doc)
     put(a.out/'ledger.json',dict(inputs=ledger,**({'rows':rows} if rows else {})))
     put(a.out/'magnet_log.json',dict(settings=asdict(s),groups=log,held_out_ids=sorted(hold),
                                     held_out=hold_summary(held,s),input_counts=dict(drone=len(drone),aerial=len(aerial),
@@ -108,9 +125,12 @@ def main():
     p.add_argument('--aerial-first',type=Path,metavar='TRACE',help='Off by default. Place this one-to-one overhead trace as whole '
                    'groups instead of merging traces (lines/onetoone); --prior is then the placement kept for unproven groups')
     p.add_argument('--explicit-drone-only',action='store_true',help='Replay a trace using only explicit strokes, no grid expansion')
+    p.add_argument('--line-keep',action='store_true',help='Retain original paint; embed shared ground and cut ledger for natural render')
     a = p.parse_args()
     if a.frame and (a.frame[0]>=a.frame[2] or a.frame[1]>=a.frame[3]):
         p.error('frame must be X0 Y0 X1 Y1 with positive width and height')
+    if a.line_keep and not a.lot:
+        p.error('--line-keep needs --lot')
     run(a)
 
 

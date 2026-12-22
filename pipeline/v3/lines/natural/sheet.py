@@ -122,7 +122,8 @@ def alphas(frame, ground, marks, shape, worn=True, seed=7, look=None, stats=None
         from .visibility import look as _look
         look = _look('worn' if worn else 'fresh', visibility=False)
     on = look.visibility and min_px is not None
-    sheets = draw(frame, marks, ground=ground if on else None, min_px=min_px if on else 0., stats=stats)
+    colors = ('yellow', 'blue', 'white') if any(m['color'] == 'white' for m in marks) else ('yellow', 'blue')
+    sheets = draw(frame, marks, colors=colors, ground=ground if on else None, min_px=min_px if on else 0., stats=stats)
     if look.wear:
         wr = wear(frame, seed)
         for c in sheets: sheets[c] = (sheets[c].astype(np.uint16) * wr // 255).astype(np.uint8)
