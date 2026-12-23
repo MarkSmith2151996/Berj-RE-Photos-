@@ -183,6 +183,8 @@
 
 ## Change archive
 
+- RE-111: model-free front-to-lines handoff and line runner, checked on stored fronts. The artifact/CLI flow works; rendered acceptance failed. See shared `RE-111/report.md` for coverage, remaining spills and private crops.
+
 - RE-109: added opt-in `--line-keep` in placement and painting with a shared ground receipt and length-based cut and score ledgers. Fraser failed the 95% gate; the rendered trace diagnostic reached 93.9% coverage overall and 95.4% at the sign, with a limited non-adjudicated census. Baldwin had a modest diagnostic gain; no unused photo supplied a camera plus trace. See shared `RE-109/report.md` and private `RE-109/`.
 
 - RE-098: diagnostic-only line-level paint comparison found 14 observed stroke candidates but noisy multi-foot assignments; no paint ranking was established. See shared `RE-098/report.md`.
@@ -225,6 +227,7 @@
 
 ## Last 10 Changes
 
+- RE-122: six-building storefront test, no pipeline code, 6 GPT looks. An automatic main-building crop from the building map (prototype `croprule.py`) picked the right building on all six photos and kept at least 99.8% of the glass, but GPT alone reached 92 on only three: Foot Locker 98.2, Dollar General Detroit 95.8, Auburn 93.1, Glencoe 84.8, CVS Battle Creek 64.4, Hoover 60.2. Verdict FAIL. Three new glass keys were made. See shared `RE-122/report.md` and private `prototypes/storefront-six-building-2026-12-23/`.
 - RE-118: RE-107's placement is connected to the one command (`from_front --aerial-first`, off by default) and makes its own prior; switches off is byte-identical and the RE-112 replay matches exactly. On blind readings Fraser goes from 1,497.8 to 1,788.9 of 2,037.2 ft on paint; Baldwin gets worse, 192.9 to 179.5 of 220.6 ft. The drone-trace correction (`--follow-drone`, off by default) won 10.2 ft and lost 0.2 on Fraser and moved nothing on Baldwin, so it is not proven there. See shared `RE-118/report.md` and private `RE-118/`.
 - RE-117: report-only test of the automatic clean lot, no pipeline code, 2 GPT looks. Feeding RE-114's version C the handoff's wires and the line stage's paint lifted the Fraser test area from 33.2 to 80.3 blind (today's cleared picture 55.7, frozen lot 87.0). The same settings on Baldwin scored 56.9 against 78.8 for today's cleared picture, so the task FAILED. A plain-pavement donor rule added nothing. The paint list is as good before clear (99.3% found); the wire list is not (64.1% against 80.1%). See shared `RE-117/report.md`; working files in `/mnt/e/RE-117-private/`.
 - RE-119: storefront two-step prototype test, no pipeline code, 3 GPT looks. Step 1 split finder v9's building outline into search boundary and wall sample: the automatic map breaks Schoenherr, Dollar General Detroit and Eastpointe through the boundary (thin wrong-class slivers cut windows apart) and Eureka and the Fraser strip through the wall sample (roof counted as wall). Step 2, with hand building outlines and a new frozen materials key: GPT windows plus a new glass check score 75.5 (CVS Battle Creek), 80.3 (Hoover) and 96.7 (Foot Locker), against the 92 bar. See shared `RE-119/report.md` and the private `prototypes/storefront-two-step-2026-12-23/`.
@@ -234,7 +237,6 @@
 - RE-113: Fraser combined proof (no pipeline code). The 91.96 name-first clean lot plus the frozen Line Keep v2 lines, with a new object layer, beat RE-087 for 3 of 3 blind reviewers and in 12 of 12 areas. 0 pixels changed outside the paint; coverage 92.33% lot and 95.03% sign, a thin pass on the lot bar. Object outlines are partly hand-drawn. See shared `RE-113/report.md`, private `/mnt/e/RE-113-private/` and folder `RE-113` in ourlian-review.
 - RE-112: the front-to-lines handoff no longer erases real paint. Ground is judged by what it can carry (concrete is not a veto), standing objects are fitted to their own pixels, wires get their own matte, and line keep reports real block reasons with a three-way evidence result. Fraser full automatic: 93.61% lot / 95.78% sign (RE-111: 87.90% / 71.00%), all 29 arrows back. Still a FAIL: lot bar 93.9% missed, small spills remain. See shared `RE-112/report.md`; private `/mnt/e/RE-112-private/`.
 - RE-110: window finder v9 prototype failed all three blind rounds (57.0% average, 0/9 at 92%). On the original 13 practice fronts it raised 91.3% to 92.8% without a drop. See shared `RE-110/report.md` and private `prototypes/window-finder-2026-12-22/` for code, keys, scores and comparisons.
-- RE-111: model-free front-to-lines handoff and line runner, checked on stored fronts. The artifact/CLI flow works; rendered acceptance failed. See shared `RE-111/report.md` for coverage, remaining spills and private crops.
 
 ## Earlier sector experiments
 
@@ -328,6 +330,7 @@
 
 ## Known Issues
 
+- RE-122: a single GPT window look is not stable. With the same prompt, Hoover's whole row of boxes came back about 8 px too low (94.1 to 60.2) and CVS Battle Creek's grey panels came back as "unsure" panes, which the frozen reader counts as glass (93.6 to 64.4). `gptpack.py` sizes tiles by photo width, so a distant building such as Glencoe is enlarged only 1.5x. Perfect boxes can score only 94.3 on Glencoe and 95.7 on Dollar General because things in front of the glass count as extra.
 - RE-118: the aerial-first route is worse than the magnet on Baldwin-type traces: a trace with only stall lines cannot prove a move over 1.5 ft (9 of 11 groups refused), line keep gets the prior's lines instead of the raw drone trace, and drone-only symbols are dropped with `--line-keep`. `--follow-drone` checks its bend along the whole line, which refused three good Fraser moves (16 ft).
 - RE-117: the name-first cleaning code is only safe on the lot itself. It skips a person standing on ground labelled building, and fills walk and brick with asphalt where `lot.png` runs behind a parked car (both seen on Baldwin). `handoff.wires_of` loses short wire pieces without clear's `protected_parts.png`, and also returns roof edges and curbs. Fraser's stored line layer rests on RE-107's trace, which includes hand choices.
 - RE-119: the prototype glass check rejects real door glass (all of CVS Battle Creek's sliding doors) and can't reach 92 on CVS or Hoover even with perfect boxes. Object masks from earlier runs cover about 0% of the things standing in front of storefront glass. RE-110's old key counts CVS's solid grey lower panels as glass.
