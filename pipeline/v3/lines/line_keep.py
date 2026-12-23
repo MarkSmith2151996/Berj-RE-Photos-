@@ -13,6 +13,11 @@ ANGLE = 20.
 REACH = .6
 MAX_GAP = 12.
 SEEN_TAGS = {'both', 'drone-only'}
+UNPROVEN = 'from the aerial, not proven by the photo'
+WHY = dict(conditional='bare ground in the photo, no paint', grass='grass', building='building', curb='kept edge or curb',
+           wheel_stop='wheel stop', base='base of a standing object')
+UNREAD = 'cannot be read in the photo, and nothing near it supports it'
+STRIP = 'strip between two surfaces: an edge or curb, not a marking'
 
 
 def runs(labels):
@@ -99,12 +104,26 @@ class GroundDecision:
         cls_ground = np.isin(cls, [CODE[k] for k in ('pavement', 'vehicle', 'shadow', 'temporary', 'paint',
                                                     'crack', 'patch', 'stain', 'wire')]) if cls is not None else blank
         self.base = (self.lot | cls_ground) & ~self.pad & ~self.hard
+        # A handoff that names its ground says where evidence is needed and why a pixel is closed. Any other map: as before.
+        from ..front.handoff import GROUND
+        self.codes = {v: k for k, v in GROUND.items()}
+        self.named = cls is not None and bool(np.isin(cls, list(GROUND.values())).any())
+        self.support, self.unproven, self.cls = {}, [], cls
+        if self.named:
+            self.unsure = (cls == GROUND['conditional']) | (vehicle & ~self.lot)
+            self.base &= ~self.unsure
+            # Placement may read paint on uncertain ground, but the ground receipt starts from the certain lot: the painter
+            # takes its light from the lot it is given, and a pale walk in it would darken every line.
+            self.lot = certain_lot(self.lot, cls)
+            self.shade = cls == CODE['shadow']
+            self.tone = cv.cvtColor(cv.blur(photo, (3, 3)), cv.COLOR_BGR2LAB)
         self.allowed = self.base.copy()
         # Estimate noise only on trusted open ground; then permit evidence across the old outline.
         self.reader = Photo(photo, camera.h, (self.base & self.open).astype(np.uint8))
         self.reader.mask = self.open.astype(np.uint8)
 
-    def evidence(self, p, color=None, radius=.4):
+    def evidence(self, p, color=None, radius=.4, joined=False):
+        """``joined``: ``p`` carries on from a mark already accepted, so it is not judged again as a curb."""
         colors = ('blue', 'yellow') if color not in ('blue', 'yellow', 'white') else (color,)
         reads = [self.reader.scan(p, c, radius, .65) for c in colors]
         x = max(reads, key=lambda r: float(np.sum(r['seen'] * r['z'])))
@@ -113,7 +132,24 @@ class GroundDecision:
         paint_at = q + x['offset'][:, None] * v
         seen = (x['seen'] & (np.abs(x['offset']) <= tol) & pixels(self.open, self.camera.to_photo(q))[0]
                 & pixels(self.open, self.camera.to_photo(paint_at))[0])
+        if self.named and seen.any() and not joined:
+            x['strip'] = self.strip(paint_at, v, seen)
+            seen = seen & ~x['strip']
         return x, seen
+
+    def strip(self, q, v, seen):
+        """Samples on uncertain ground that belong to an edge: a marking lies on ground that carries on at both sides, so a
+        stroke with two different surfaces beside it for most of its seen length is a curb, a stop or a seam."""
+        unsure = pixels(self.unsure, self.camera.to_photo(q))[0]
+        if not (seen & unsure).any():
+            return np.zeros(len(q), bool)
+        off = np.maximum(.65, 2.5*self.reader.footprint(q, v))[:, None]*v
+        sides = [self.camera.to_photo(q+k*off) for k in (-1, 1)]
+        closed = [pixels(self.hard, xy, outside=True)[0] for xy in sides]
+        tone = [np.column_stack([pixels(self.tone[..., i], xy)[0] for i in range(3)]).astype(float) for xy in sides]
+        two = closed[0] | closed[1] | (np.linalg.norm(tone[0]-tone[1], axis=1) > 28)
+        known = seen & (closed[0] | closed[1] | (pixels(self.open, sides[0])[0] & pixels(self.open, sides[1])[0]))   # not a car's side
+        return unsure & bool(known.any() and two[known].mean() > .5)
 
     def authorize(self, p):
         """Rasterize a narrow metric stripe corridor, not a blanket pavement expansion."""
@@ -133,6 +169,81 @@ class GroundDecision:
         cv.fillPoly(local, [np.rint(sides-low).astype(np.int32)], 1)
         self.allowed[y0:y1, x0:x1] |= (local > 0) & ~self.hard[y0:y1, x0:x1]
 
+    def cannot_tell(self, q, v, color):
+        """Where a missing stroke proves nothing: hidden, shaded, too far, or blue (its reader misses real paint)."""
+        xy = self.camera.to_photo(q)
+        blue = color == 'blue'
+        if blue:        # one negative reading is not enough; plainly the same colour as the ground beside it is a second
+            off = np.maximum(.6, 2*self.reader.footprint(q, v))[:, None]*v
+            tone = [np.column_stack([pixels(self.tone[..., i], self.camera.to_photo(r))[0] for i in range(3)]).astype(float)
+                    for r in (q, q-off, q+off)]
+            gap = np.abs(tone[0]-(tone[1]+tone[2])/2)
+            gap = np.column_stack([np.convolve(g, np.ones(9)/9, 'same') for g in gap.T]) if len(q) >= 9 else gap
+            blue = gap[:, 2] >= 2.5
+        return (blue | ~pixels(self.open, xy)[0] | pixels(self.shade, xy)[0] | (self.reader.footprint(q, v) > .3))
+
+    def learn(self, marks):
+        """Feet of paint seen per marking and per moved group, for the ones that reach uncertain ground."""
+        strokes = [m for m in marks if stroke(m)]
+        at = [walk(path_of(m), 0)[1] for m in strokes]
+        near = [pixels(self.unsure | self.pad, self.camera.to_photo(q))[0].any() for q in at]
+        keys = lambda m: [k for k in (('marking', m.get('group')), ('row', (m.get('group_move') or {}).get('group'))) if k[1]]
+        wanted = {k for m, n in zip(strokes, near) if n for k in keys(m)}
+        wanted |= {k for m in marks if not stroke(m) for k in keys(m)}
+        for m in strokes:
+            if wanted.intersection(keys(m)):
+                x, seen = self.evidence(path_of(m), m.get('color'))
+                for k in keys(m):
+                    self.support[k] = self.support.get(k, 0.) + float(seen.sum()*x['s'])
+
+    def supported(self, m, least=4.):
+        return max((self.support.get(k, 0.) for k in (('marking', m.get('group')), ('row', (m.get('group_move') or {}).get('group')))),
+                   default=0.) >= least
+
+    def from_aerial(self, m):
+        return any(s.get('layer') == 'aerial' for s in m.get('sources', ()))
+
+    def blocked_by(self, xy):
+        """The name of the ground label at each photo point, or '' where the map gives none."""
+        codes, _ = pixels(self.cls, xy)
+        return np.array([self.codes.get(int(c), '') for c in codes], object)
+
+    def glyph(self, m, rows):
+        """An arrow or symbol on ground that needs evidence: its own paint against the pavement around it, in the original."""
+        p = path_of(m)
+        xy = self.camera.to_photo(walk(p, 0)[1])
+        need = pixels(self.unsure | self.pad, xy)[0]
+        if not need.any():
+            return
+        poly = np.rint(xy).astype(np.int32)
+        if not np.isfinite(xy).all():
+            return
+        lo, hi = np.maximum(poly.min(0)-14, 0), np.minimum(poly.max(0)+15, self.base.shape[::-1])
+        if (hi <= lo).any():
+            return
+        ink = np.zeros((hi-lo)[::-1], np.uint8)
+        closed = len(p) >= 4 and length(p[[0, -1]]) < 1e-6
+        cv.fillPoly(ink, [poly-lo], 1) if closed else cv.polylines(ink, [poly-lo], False, 1, 2)
+        near = cv.dilate(ink, np.ones((5, 5), np.uint8)) > 0
+        ring = (cv.dilate(ink, np.ones((25, 25), np.uint8)) > 0) & ~near
+        cut_ = np.s_[lo[1]:hi[1], lo[0]:hi[0]]
+        free = self.open[cut_]
+        ink = ink > 0
+        reads = []
+        if (ink & free).sum() >= .5*ink.sum() and (ring & free).sum() >= 20:
+            from .onetoone.paint import channels
+            z = channels(self.reader.im[cut_])
+            z = (np.median(z[ink & free], axis=0)-np.median(z[ring & free], axis=0))/self.reader.noise
+            reads = [float(self.reader.strength(z, c)) for c in ('white', 'yellow', 'blue')]
+        area = near & ~self.hard[cut_]
+        if reads and max(reads) > 3.5:
+            self.allowed[cut_] |= area
+        elif (not reads or m.get('color') == 'blue') and self.from_aerial(m) and self.supported(m):
+            self.allowed[cut_] |= area
+            self.unproven.append(cut(m['id'], p, self.camera, UNPROVEN, 'placement'))
+        else:
+            rows.append(cut(m['id'], p, self.camera, WHY['conditional'] if reads else UNREAD, 'placement'))
+
     def placement(self, m, rows, supplemental=False, index=None):
         p = path_of(m)
         _, q, v, step, _ = walk(p, 0)
@@ -151,13 +262,34 @@ class GroundDecision:
             seen &= ~covered
         if not is_stroke:
             # Do not turn a partial arrow polygon into a filled fragment. Its visibility is clipped by the painter.
+            if self.named:
+                self.glyph(m, rows)
             return [m]
         for a, b, good in runs(seen & ~hard):
             if good and (b-a)*step >= .45:
                 why[a:b] = ''
                 if not base[a:b].all():
                     self.authorize(piece(p, a*step, b*step))
+        if self.named:
+            unsure = pixels(self.unsure, xy)[0] & (why != '')
+            why[unsure] = WHY['conditional']
+            if x is not None and 'strip' in x:
+                why[unsure & x['strip']] = STRIP
+            blind = unsure & (why != STRIP) & self.cannot_tell(q, v, m.get('color'))
+            why[blind] = UNREAD
+            if not supplemental and self.from_aerial(m) and self.supported(m):
+                for a, b, good in runs(blind):
+                    if good:
+                        part = piece(p, a*step, min(b*step, length(p)))
+                        why[a:b] = ''
+                        self.authorize(part)
+                        self.unproven.append(cut(m['id'], part, self.camera, UNPROVEN, 'placement'))
         why[hard] = 'behind building or hard obstruction'
+        if self.named and hard.any():
+            name = self.blocked_by(xy)
+            for k, reason in WHY.items():
+                if k != 'conditional':
+                    why[hard & (name == k)] = reason
         why[~inside] = 'off photo'
         if supplemental and x is not None:
             for a, b, label in list(runs(why)):
@@ -183,6 +315,12 @@ class GroundDecision:
         labels = self.allowed.ravel().astype(np.int8) - base
         return dict(version=1, shape=list(self.lot.shape), lot_sha256=lot_hash(self.lot),
                     changes=[[int(a), int(b), int(v)] for a,b,v in runs(labels) if v])
+
+
+def certain_lot(lot, cls):
+    """The lot without the ground a handoff calls conditional: the one to give the painter."""
+    from ..front.handoff import GROUND
+    return (lot > 0) & (cls != GROUND['conditional'])
 
 
 def lot_hash(lot):
@@ -230,7 +368,7 @@ def linked(marks, decision):
         if a in used or b in used:
             continue
         m, p, _ = endpoints[a]; n, q, _ = endpoints[b]
-        pts = np.array([p, q]); x, seen = decision.evidence(pts, m.get('color'))
+        pts = np.array([p, q]); x, seen = decision.evidence(pts, m.get('color'), joined=True)
         middle = (x['t'] > .25) & (x['t'] < length(pts)-.25)
         if not middle.any():
             middle[:] = True
@@ -263,7 +401,7 @@ def continuations(marks, decision):
             distance = 0.
             for _ in range(10):
                 pts = tip + np.array([distance, distance+1.2])[:, None]*h
-                x, seen = decision.evidence(pts, m.get('color'), radius=.32)
+                x, seen = decision.evidence(pts, m.get('color'), radius=.32, joined=True)
                 if seen.mean() < .8 or abs(np.median(x['offset'][seen])) > .18 or near.covered(x['q'], x['v']).any():
                     break
                 distance += 1.2
@@ -277,6 +415,8 @@ def continuations(marks, decision):
 def refine(result, decision, supplements=(), prior_cuts=()):
     """Operate on any placed result; supplemental strokes must already share its metric frame."""
     marks, rows = [], list(prior_cuts)
+    if decision.named:
+        decision.learn(result['marks'])
     used = {m['id'] for m in result['marks']}
     serial = 0
 
@@ -309,7 +449,8 @@ def refine(result, decision, supplements=(), prior_cuts=()):
     for m in continuations(marks, decision):
         append(m)
     return dict(result, marks=marks, counts=dict(Counter(m['tag'] for m in marks)),
-                line_keep=dict(ground=decision.receipt(), placement=cut_report(rows)))
+                line_keep=dict(ground=decision.receipt(), placement=cut_report(rows),
+                               **(dict(unproven=cut_report(decision.unproven)) if decision.named else {})))
 
 
 def paths_for_painter(marks):
@@ -346,6 +487,22 @@ def painter_cuts(marks, camera, mask, layer, objects=None, wires=None):
             if label:
                 rows.append(cut(m['id'], piece(p, a*step, min(b*step, length(p))), camera, label, 'painter'))
     return cut_report(rows)
+
+
+def name_painter_cuts(report, cls):
+    """The painter sees one closed mask; the handoff's map says what each closed piece really is."""
+    from ..front.handoff import GROUND
+    from ..slab.common import CODE
+    names = {GROUND[k]: v for k, v in WHY.items() if k != 'conditional'}
+    names[GROUND['conditional']] = 'uncertain ground without evidence'
+    names[CODE['ground_fixture']] = 'pad or cover without visible paint'
+    for row in report['cuts']:
+        if row['reason'] == 'boundary' or row['reason'] == 'pole or standing object':
+            codes, _ = pixels(cls, np.asarray(row['photo_px'], float))
+            found = Counter(names[int(c)] for c in codes if int(c) in names)
+            if found and not (row['reason'] != 'boundary' and WHY['base'] not in found):
+                row['reason'] = WHY['base'] if WHY['base'] in found else found.most_common(1)[0][0]
+    return cut_report(report['cuts'])
 
 
 def settle_corners(marks, decision):

@@ -7,9 +7,14 @@ import shlex
 import subprocess
 import sys
 
-from ..front.common import StageError, inside_repo, load, sha
-from ..front.handoff import VERSION, photo_record, raster
+import cv2 as cv
+import numpy as np
+
+from ..front.common import StageError, dump, inside_repo, load, sha, write
+from ..front.handoff import GROUND, VERSION, photo_record, raster
 from ..slab.common import CODE
+from .line_keep import certain_lot
+from .natural.ground import Frame, Ground
 
 
 def read_handoff(root: Path) -> tuple[dict, tuple[int, int]]:
@@ -19,8 +24,10 @@ def read_handoff(root: Path) -> tuple[dict, tuple[int, int]]:
     frame = doc['frame']
     files = doc['files']
     paths, missing = {}, []
-    for role in ('original', 'clean', 'lot', 'map', 'hard', 'objects'):
+    for role in ('original', 'clean', 'lot', 'map', 'hard', 'objects', 'wires'):
         if role not in files:
+            if role == 'wires':         # the first handoffs had none
+                continue
             missing.append(f'{role} entry in handoff.json')
             continue
         path = (root / files[role]['path']).resolve()
@@ -36,8 +43,32 @@ def read_handoff(root: Path) -> tuple[dict, tuple[int, int]]:
             if photo_record(path)['frame'] != frame:
                 raise StageError(f'{role}: frame does not match handoff.json: {path}')
         else:
-            raster(path, tuple(frame[::-1]), tuple(CODE.values()) if role == 'map' else (0, 255))
+            raster(path, tuple(frame[::-1]), (*CODE.values(), *GROUND.values()) if role == 'map' else None if role == 'wires' else (0, 255))
     return paths, tuple(frame)
+
+
+def sheet_ground(camera: Path, lot: np.ndarray, hard: np.ndarray, uncertain: np.ndarray) -> tuple[np.ndarray, int]:
+    """The painter sizes its sheet from the lot's pixels and trims the last fraction of a percent, so the few pixels of a far
+    corner fall off it and their lines vanish. Closed ground beside such a corner is added to the lot until the sheet reaches
+    it and any ``uncertain`` ground: ``hard`` still keeps every added pixel free of paint."""
+    ground, out = Ground.load(camera), lot > 0
+    step, closed = 4, hard > 0
+    usable = cv.morphologyEx(((out | uncertain) & ~closed).astype(np.uint8), cv.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    ys, xs = np.nonzero(usable[::step, ::step])
+    if not len(xs):
+        return lot, 0
+    at = ground.to_ground(np.c_[xs, ys]*float(step))
+    for reach in (0, 8, 16, 32, 64, 128):
+        if reach:
+            far = np.zeros_like(usable)
+            far[ys[off]*step, xs[off]*step] = 1
+            out = out | (cv.dilate(far, cv.getStructuringElement(cv.MORPH_ELLIPSE, (2*reach+1,)*2)) > 0) & closed
+        frame = Frame.around(ground, out, .05)
+        q = frame.to_px(at)
+        off = ((q < 0) | (q > [frame.w-1, frame.h-1])).any(1)
+        if not off.any():
+            break
+    return out.astype(np.uint8)*255, int((out & ~(lot > 0)).sum())
 
 
 def main(argv=None) -> int:
@@ -100,22 +131,42 @@ def main(argv=None) -> int:
         subprocess.run(command, check=True)
 
     common = flags(camera=a.camera, photo=files['original'])
-    masks = flags(**{k: files[k] for k in ('lot', 'map', 'hard', 'objects')})
+    cls = raster(files['map'], frame[::-1], None)
+    out.mkdir(parents=True, exist_ok=True)
+    place = files['lot']
+    if np.isin(cls, list(GROUND.values())).any():
+        # Two lots: placement reads paint on uncertain ground too; the painter (and every step without line keep, which is
+        # the only one that reads evidence) gets the certain lot, sized so its sheet reaches every usable corner.
+        whole, hard = (raster(files[k], frame[::-1]) for k in ('lot', 'hard'))
+        lot, added = sheet_ground(a.camera, certain_lot(whole, cls).astype(np.uint8)*255, hard, cls == GROUND['conditional'])
+        both = np.maximum(whole, lot)
+        files = dict(files, lot=out / 'lot.png')
+        place = out / 'lot-placement.png' if a.line_keep else files['lot']
+        write(files['lot'], lot)
+        if a.line_keep:
+            write(place, both)
+        print(f'lot for the line tools: {added} px of closed ground added so the sheet reaches every usable corner', flush=True)
+    masks = flags(**{k: files.get(k) for k in ('lot', 'map', 'hard', 'objects', 'wires')})
+    reading = flags(**{k: place if k == 'lot' else files.get(k) for k in ('lot', 'map', 'hard', 'objects', 'wires')})
     traces = flags(drone=a.drone, aerial=a.aerial)
     keep = ['--line-keep'] if a.line_keep else []
     marks = out / 'marks.json'
     result = a.result or out / 'placement' / 'result.json'
-    out.mkdir(parents=True, exist_ok=True)
     try:
         if a.result is None:
-            run('magnet', *common, *masks, *traces, *keep, *flags(out=result.parent))
-        run('natural', 'magnet', *common, *masks, *traces, *keep, *flags(result=result, out=marks),
+            run('magnet', *common, *reading, *traces, *keep, *flags(out=result.parent))
+        run('natural', 'magnet', *common, *reading, *traces, *keep, *flags(result=result, out=marks),
             *(['--neutral-paint'] if a.neutral_paint else []))
         run('natural', 'render', *common, *masks, *keep, *flags(marks=marks, slab=a.slab or files['clean'], out=out,
             preset=a.preset, visibility=a.visibility, pavement_ground=a.pavement_ground, name=a.name,
             extra_pavement=a.extra_pavement, paint_pavement=a.paint_pavement), *(['--flat'] if a.flat else []))
     except subprocess.CalledProcessError as error:
         return error.returncode or 1
+    cuts = out / f"{a.name or 'render'}_cuts.json"
+    if a.line_keep and cuts.is_file() and np.isin(cls, list(GROUND.values())).any():
+        from .line_keep import name_painter_cuts
+        doc = load(cuts)
+        dump(cuts, dict(doc, painter=name_painter_cuts(doc['painter'], cls)))
     return 0
 
 
