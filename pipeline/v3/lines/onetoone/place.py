@@ -6,7 +6,8 @@ the zones that share its corners and the arrows beside it. A group whose move is
 separate kinds of paint that agree; otherwise it keeps its place in ``--today`` and is listed as unproven. Nothing is deleted
 piece by piece for missing drone paint.
 
-Used by ``python -m pipeline.v3.lines.magnet ... --aerial-first TRACE.json``; without that switch the magnet is untouched.
+Used by ``python -m pipeline.v3.lines.magnet ... --aerial-first TRACE.json``; without that switch the magnet is untouched. The one
+command reaches it with ``from_front --aerial-first``. ``--follow-drone`` adds ``follow``; without it nothing here changes.
 """
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
@@ -344,9 +345,10 @@ def better_symbols(result, today, photo, reach_ft=3., gain=1.15):
         dict(m, kept='the photo shows this symbol better') for ms in swap.values() for m in ms]
 
 
-def place(marks, photo, foot, height, s, today=None, aerial_ft=None, ground=None, decision=None):
+def place(marks, photo, foot, height, s, today=None, aerial_ft=None, ground=None, decision=None, drone=None, covers=None):
     """Returns (result marks, group records, summary, surface). ``aerial_ft``: the aerial's own pixel size;
-    ``ground``: 1 where the photo shows the lot's ground or something standing on it that is not a building."""
+    ``ground``: 1 where the photo shows the lot's ground or something standing on it that is not a building. ``drone``: the
+    drone trace's lines, only when placed lines may follow them (``follow``); ``covers``: 1 under a car, pole or wire."""
     size = photo.im.shape[1::-1]
 
     def inside(p):              # any real stretch of it: a long row line may leave the picture at one end
@@ -372,6 +374,11 @@ def place(marks, photo, foot, height, s, today=None, aerial_ft=None, ground=None
         _arrow, [m for m in marks if m['kind'] == 'arrow']) if r}
     final = {r['id']: r for r in pool(_slide, [(m, s, aerial_ft) for m in marks])}
     records = [judge_group([marks[i] for i in g], rows, surface, s) for g in groups(marks, s)]
+    drawn, followed = final, None
+    if drone is not None:
+        from .follow import follow
+        new, followed = follow(marks, final, {i for g in records if g['status'] == 'placed' for i in g['marks']}, drone, photo, covers)
+        drawn = {**final, **{i: dict(final[i], pts=p) for i, p in new.items()}}
     if today is not None:
         old = [LineString(m['ground_ft']) for m in today]
         tree = shapely.STRtree(old)
@@ -384,7 +391,7 @@ def place(marks, photo, foot, height, s, today=None, aerial_ft=None, ground=None
             g['kept_today'] = True
             continue
         for i in g['marks']:
-            m, f = next(m for m in marks if m['id'] == i), final[i]
+            m, f = next(m for m in marks if m['id'] == i), drawn[i]
             pts = surface.push(arrow_outline(m['pts'])) if m['kind'] == 'arrow' else f['pts']
             seen = f['seen'] if f['seen'] is not None else i in rows
             parts = [pts] if ground is None or decision is not None else in_view(
@@ -430,8 +437,15 @@ def place(marks, photo, foot, height, s, today=None, aerial_ft=None, ground=None
     if decision is not None:
         from ..line_keep import cut, refine
         refused = [cut(m['id'], m['pts'], decision.camera, 'outside placement frame', 'aerial placement') for m in off_photo]
-        refined = refine(dict(marks=result), decision, today or (), prior_cuts=refused)
+        extra = today or ()
+        if followed and followed['after']:
+            from .follow import doubles, without_returns
+            before = [np.array(p) for p in followed['before'].values()]
+            extra, followed['copies_held_back'] = without_returns(extra, before, [np.array(p) for p in followed['after'].values()])
+        refined = refine(dict(marks=result), decision, extra, prior_cuts=refused)
         result, keep = refined['marks'], refined['line_keep']
+        if followed and followed['after']:
+            followed['returned_doubles'] = doubles(result, before, followed['after'])
     lines = [f for f in final.values() if f['seen']]
     summary = dict(settings=asdict(s), marks_in_photo=len(marks), seeds=seeds, smooth=smooth, left_out_check=check,
                    drone_visible=len(lines), at_target=sum(f['share'] >= s.target for f in lines),
@@ -442,22 +456,33 @@ def place(marks, photo, foot, height, s, today=None, aerial_ft=None, ground=None
                         round(f['tol_ft']*12, 2), seen_ft=f.get('seen_ft')) for i, f in final.items()}
     if keep is not None:
         summary['line_keep'] = keep
+    if followed is not None:
+        summary['follow_drone'] = followed
     return result, records, dict(summary, lines=per_line), surface
 
 
-def run(a, photo_im, mask, ground, focal_px, homography, put, decision=None):
-    """Entry for the magnet switch: writes result.json, ledger.json and magnet_log.json to ``a.out``."""
+def run(a, photo_im, mask, ground, focal_px, homography, put, decision=None, covers=None):
+    """Entry for the magnet switch: writes result.json, ledger.json and magnet_log.json to ``a.out``. ``covers`` turns ``follow`` on."""
+    from .convert import one_to_one
     s = Settings()
-    doc = json.loads(a.aerial_first.read_text())
+    doc, converted = one_to_one(json.loads(a.aerial_first.read_text()))
     marks = read_trace(doc)
     foot, height = camera_foot(homography, focal_px, photo_im.shape[1::-1])
     photo = Photo(photo_im, homography, mask)
     today = json.loads(a.prior.read_text())['marks'] if a.prior else None
-    result, records, summary, surface = place(marks, photo, foot, height, s, today, doc.get('feet_per_pixel'), ground, decision)
+    drone = None
+    if covers is not None:
+        from ..magnet.io import read_lines
+        drone = read_lines(json.loads(a.drone.read_text()), 'drone')
+    result, records, summary, surface = place(marks, photo, foot, height, s, today, doc.get('feet_per_pixel'), ground, decision, drone, covers)
+    if converted:
+        summary['trace_converted'] = converted
     a.out.mkdir(parents=True, exist_ok=True)
     counts = dict(Counter(m['tag'] for m in result))
     keep = summary.pop('line_keep', None)
+    if covers is not None:
+        print('follow the drone trace:', summary['follow_drone']['ft_by_verdict'], flush=True)
     put(a.out/'result.json', dict(frame_photo_px=a.frame, marks=result, counts=counts, **({'line_keep': keep} if keep else {})))
     put(a.out/'ledger.json', dict(inputs=[dict(id=m['id'], source='aerial') for m in marks], groups=records))
     put(a.out/'magnet_log.json', dict(aerial_first=True, summary=summary, surface=surface.record()))
-    print(counts, {k: v for k, v in summary.items() if k not in ('settings', 'lines')}, flush=True)
+    print(counts, {k: v for k, v in summary.items() if k not in ('settings', 'lines', 'follow_drone')}, flush=True)

@@ -61,7 +61,8 @@ def run(a):
             if a.line_keep:
                 from ..line_keep import GroundDecision
                 decision = GroundDecision(photo, ground, lot, cls if a.map else None, objects, wires, hard)
-            return aerial_first(a,photo,(open_lot & ~hidden).astype(np.uint8),open_lot,focal,ground.h,put,decision)
+            covers = np.logical_or.reduce(list(block.values())).astype(np.uint8) if a.follow_drone else None
+            return aerial_first(a,photo,(open_lot & ~hidden).astype(np.uint8),open_lot,focal,ground.h,put,decision,covers)
         evidence = PaintMap(photo,ground,a.frame,s,(lot,hidden))
     else:
         if a.aerial_first:
@@ -124,11 +125,15 @@ def main():
     p.add_argument('--frame',type=int,nargs=4,metavar=('X0','Y0','X1','Y1'))
     p.add_argument('--aerial-first',type=Path,metavar='TRACE',help='Off by default. Place this one-to-one overhead trace as whole '
                    'groups instead of merging traces (lines/onetoone); --prior is then the placement kept for unproven groups')
+    p.add_argument('--follow-drone',action='store_true',help='Off by default, only with --aerial-first: a placed line that sits 2 to 9 in '
+                   'beside its own stroke in --drone, near or in the middle distance, bends gently onto it (onetoone/follow.py)')
     p.add_argument('--explicit-drone-only',action='store_true',help='Replay a trace using only explicit strokes, no grid expansion')
     p.add_argument('--line-keep',action='store_true',help='Retain original paint; embed shared ground and cut ledger for natural render')
     a = p.parse_args()
     if a.frame and (a.frame[0]>=a.frame[2] or a.frame[1]>=a.frame[3]):
         p.error('frame must be X0 Y0 X1 Y1 with positive width and height')
+    if a.follow_drone and not a.aerial_first:
+        p.error('--follow-drone corrects the --aerial-first placement and needs it')
     if a.line_keep and not a.lot:
         p.error('--line-keep needs --lot')
     run(a)
