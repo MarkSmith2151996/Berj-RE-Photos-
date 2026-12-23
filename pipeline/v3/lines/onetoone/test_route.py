@@ -77,6 +77,19 @@ def test_the_route_makes_its_own_prior(case):
     assert all(len(v['sha256']) == 64 for v in doc['inputs'].values())
 
 
+def test_the_line_keep_switches_reach_the_placement_step_only(case):
+    route = ['--aerial', case/'aerial.json', '--aerial-first', case/'trace.json', '--line-keep']
+    code, commands, _ = call(case, *route)
+    assert code == 0 and not any(str(x).startswith('--keep-drone') for c in commands for x in c) and 'line_keep_also_gets' not in load(case/'out/route.json')
+    for more in (['--keep-drone-trace'], ['--keep-drone-symbols'], ['--keep-drone-trace', '--keep-drone-symbols']):
+        code, commands, _ = call(case, *route, *more)
+        assert code == 0 and [[x for x in c if str(x).startswith('--keep-drone')] for c in commands] == [[], more, [], []]
+        assert load(case/'out/route.json')['line_keep_also_gets'] == more
+    for bad in (['--keep-drone-trace', '--line-keep', '--aerial', case/'aerial.json'], ['--keep-drone-symbols', *route[:-1]]):
+        code, commands, err = call(case, *bad)
+        assert code == 2 and commands == [] and 'only with --aerial-first and --line-keep' in err
+
+
 def test_a_saved_prior_replays_without_the_aerial(case):
     code, commands, _ = call(case, '--aerial-first', case/'trace.json', '--prior', case/'saved.json', '--follow-drone')
     assert code == 0 and len(commands) == 3 and '--follow-drone' in commands[0] and after(commands[0], '--prior') == str(case/'saved.json')

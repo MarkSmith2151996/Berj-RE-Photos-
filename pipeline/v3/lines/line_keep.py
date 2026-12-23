@@ -208,6 +208,70 @@ class GroundDecision:
         codes, _ = pixels(self.cls, xy)
         return np.array([self.codes.get(int(c), '') for c in codes], object)
 
+    def ink(self, paths, whole=False):
+        """The pixels under an arrow's or symbol's strokes against the pavement around them: (window, pixels at the strokes, open
+        pixels of the ring around them, strength as white, yellow and blue, the change in lightness, yellowness and blueness), or nothing
+        outside the photo. No strengths: half of it or more is covered. ``whole``: every stroke is a line, and the ring lies outside
+        the outline of all of them, not inside a solid head."""
+        at = [self.camera.to_photo(walk(p, 0)[1]) for p in paths]
+        if not all(np.isfinite(xy).all() for xy in at):
+            return None
+        polys = [np.rint(xy).astype(np.int32) for xy in at]
+        every = np.vstack(polys)
+        lo, hi = np.maximum(every.min(0)-14, 0), np.minimum(every.max(0)+15, self.base.shape[::-1])
+        if (hi <= lo).any():
+            return None
+        ink = np.zeros((hi-lo)[::-1], np.uint8)
+        for p, poly in zip(paths, polys):
+            closed = not whole and len(p) >= 4 and length(p[[0, -1]]) < 1e-6
+            cv.fillPoly(ink, [poly-lo], 1) if closed else cv.polylines(ink, [poly-lo], False, 1, 2)
+        near = cv.dilate(ink, np.ones((5, 5), np.uint8)) > 0
+        body = ink.copy()
+        if whole:
+            cv.fillPoly(body, [cv.convexHull(every-lo)], 1)
+        ring = (cv.dilate(body, np.ones((25, 25), np.uint8)) > 0) & ~(cv.dilate(body, np.ones((5, 5), np.uint8)) > 0)
+        cut_ = np.s_[lo[1]:hi[1], lo[0]:hi[0]]
+        free = self.open[cut_]
+        ink = ink > 0
+        reads, change = [], None
+        if (ink & free).sum() >= .5*ink.sum() and (ring & free).sum() >= 20:
+            from .onetoone.paint import channels
+            z = channels(self.reader.im[cut_])
+            change = np.median(z[ink & free], axis=0)-np.median(z[ring & free], axis=0)
+            z = change/self.reader.noise
+            reads = [float(self.reader.strength(z, c)) for c in ('white', 'yellow', 'blue')]
+        return cut_, near, ring & free, reads, change
+
+    def symbol_paint(self, paths, axis, centre):
+        """(why a whole arrow or symbol the drone trace names is not paint on the pavement, or '', its strengths)."""
+        found = self.ink(paths, whole=True)
+        if found is None:
+            return 'refused: off the photo', None
+        cut_, _, ring, reads, change = found
+        if not reads:
+            return 'refused: a vehicle, sign, pole or wire covers most of it', None
+        said = dict(zip(('white', 'yellow', 'blue'), (round(r, 1) for r in reads)), lightness=round(float(change[0]), 1), blueness=round(float(change[2]), 1))
+        if change[0]/self.reader.noise[0] < -1 and change[1:].max() <= -change[0]:    # colour can be darker than pale asphalt; shade is not that blue or yellow
+            return 'refused: darker than the pavement, a crack, stain or shadow', said
+        if max(reads) <= 3.5:
+            return 'refused: no paint in the photo', said
+        # A curb or a wall foot parts two surfaces; a painted mark has one surface on both of its long sides.
+        ys, xs = np.nonzero(ring & ~self.shade[cut_] if self.named else ring)            # a shadow's edge is not a curb
+        a, b = self.camera.to_photo(np.array([centre, centre+axis]))-[cut_[1].start, cut_[0].start]
+        left = (xs-a[0])*(b-a)[1]-(ys-a[1])*(b-a)[0] > 0
+        tone = cv.cvtColor(cv.blur(self.reader.im[cut_], (3, 3)), cv.COLOR_BGR2LAB)[ys, xs].astype(float)
+        if min(left.sum(), (~left).sum()) >= 10 and np.linalg.norm(np.median(tone[left], 0)-np.median(tone[~left], 0)) > 28:
+            return 'refused: two different surfaces beside it, a curb or an edge', said
+        return '', said
+
+    def open_symbol(self, outline):
+        """Let the painter draw inside this ground outline: a clean figure is wider than the strokes it was read from."""
+        xy = self.camera.to_photo(outline)
+        if np.isfinite(xy).all():
+            m = np.zeros(self.allowed.shape, np.uint8)
+            cv.fillPoly(m, [np.rint(xy).astype(np.int32)], 1)
+            self.allowed |= (m > 0) & ~self.hard
+
     def glyph(self, m, rows):
         """An arrow or symbol on ground that needs evidence: its own paint against the pavement around it, in the original."""
         p = path_of(m)
@@ -215,26 +279,10 @@ class GroundDecision:
         need = pixels(self.unsure | self.pad, xy)[0]
         if not need.any():
             return
-        poly = np.rint(xy).astype(np.int32)
-        if not np.isfinite(xy).all():
+        found = self.ink([p])
+        if found is None:
             return
-        lo, hi = np.maximum(poly.min(0)-14, 0), np.minimum(poly.max(0)+15, self.base.shape[::-1])
-        if (hi <= lo).any():
-            return
-        ink = np.zeros((hi-lo)[::-1], np.uint8)
-        closed = len(p) >= 4 and length(p[[0, -1]]) < 1e-6
-        cv.fillPoly(ink, [poly-lo], 1) if closed else cv.polylines(ink, [poly-lo], False, 1, 2)
-        near = cv.dilate(ink, np.ones((5, 5), np.uint8)) > 0
-        ring = (cv.dilate(ink, np.ones((25, 25), np.uint8)) > 0) & ~near
-        cut_ = np.s_[lo[1]:hi[1], lo[0]:hi[0]]
-        free = self.open[cut_]
-        ink = ink > 0
-        reads = []
-        if (ink & free).sum() >= .5*ink.sum() and (ring & free).sum() >= 20:
-            from .onetoone.paint import channels
-            z = channels(self.reader.im[cut_])
-            z = (np.median(z[ink & free], axis=0)-np.median(z[ring & free], axis=0))/self.reader.noise
-            reads = [float(self.reader.strength(z, c)) for c in ('white', 'yellow', 'blue')]
+        cut_, near, _, reads, _ = found
         area = near & ~self.hard[cut_]
         if reads and max(reads) > 3.5:
             self.allowed[cut_] |= area
@@ -340,8 +388,9 @@ def restore_ground(lot, receipt):
     return flat.reshape(lot.shape)
 
 
-def linked(marks, decision):
-    """Join compatible open ends only along the straight chord supported in the original."""
+def linked(marks, decision, about=None, veto=None):
+    """Join compatible open ends only along the straight chord supported in the original. ``about``: only joins of these mark ids;
+    ``veto(ids, points, normals)`` refuses one."""
     endpoints = []
     for m in marks:
         if not stroke(m):
@@ -361,6 +410,8 @@ def linked(marks, decision):
         if (m is n or m['kind'] != n['kind'] or (m.get('color') == 'blue') != (n.get('color') == 'blue')
                 or d < .3 or min(u @ h, -v @ h) < np.cos(np.radians(14))):
             continue
+        if about is not None and not about & {m['id'], n['id']}:
+            continue
         pairs.append((d, a, b))
     covered = DirectionIndex(path_of(m) for m in marks if stroke(m))
     used, links = set(), []
@@ -376,6 +427,8 @@ def linked(marks, decision):
             continue
         if covered.covered(x['q'][middle], x['v'][middle], .35).mean() > .5:
             continue
+        if veto and veto({m['id'], n['id']}, x['q'][middle], x['v'][middle]):
+            continue
         decision.authorize(pts)
         links.append(dict(m, ground_ft=pts.tolist(), kept='paint-supported straight gap',
                           sources=m.get('sources', [])+n.get('sources', []), tag='drone-only'))
@@ -383,13 +436,13 @@ def linked(marks, decision):
     return links
 
 
-def continuations(marks, decision):
-    """Walk supported open ends along their original tangent; don't chase an edge or trim a tip."""
+def continuations(marks, decision, about=None, veto=None):
+    """Walk supported open ends along their original tangent; don't chase an edge or trim a tip. ``about``, ``veto``: as in ``linked``."""
     out = []
     strokes = [m for m in marks if stroke(m)]
     for m in strokes:
         p = path_of(m)
-        if length(p) < 1.5:
+        if length(p) < 1.5 or about is not None and m['id'] not in about:
             continue
         _, base = decision.evidence(p, m.get('color'))
         if base.mean() < .6:
@@ -404,6 +457,8 @@ def continuations(marks, decision):
                 x, seen = decision.evidence(pts, m.get('color'), radius=.32, joined=True)
                 if seen.mean() < .8 or abs(np.median(x['offset'][seen])) > .18 or near.covered(x['q'], x['v']).any():
                     break
+                if veto and veto({m['id']}, x['q'], x['v']):
+                    break
                 distance += 1.2
             if distance >= 2.4:
                 pts = tip + np.array([0., distance])[:, None]*h
@@ -412,8 +467,10 @@ def continuations(marks, decision):
     return out
 
 
-def refine(result, decision, supplements=(), prior_cuts=()):
-    """Operate on any placed result; supplemental strokes must already share its metric frame."""
+def refine(result, decision, supplements=(), prior_cuts=(), drone=None, symbols=None, lean=None):
+    """Operate on any placed result; supplemental strokes must already share its metric frame. ``drone``: the raw drone trace's strokes,
+    drawn only where no copy of them is placed; ``symbols``: arrows and symbols the drone saw, drawn whole or not at all
+    (both ``onetoone/drone_only.py``); ``lean(points)``: feet on the ground that a thing one foot high hides behind it."""
     marks, rows = [], list(prior_cuts)
     if decision.named:
         decision.learn(result['marks'])
@@ -448,9 +505,36 @@ def refine(result, decision, supplements=(), prior_cuts=()):
         append(m)
     for m in continuations(marks, decision):
         append(m)
+    more = {}
+    if drone is not None:           # after line keep's own work, so that the raw trace can add to it and never take from it
+        from .onetoone.drone_only import Copies, misses
+        copies, new = Copies(marks, decision.reader.footprint), set()
+        more['placement_misses'] = misses(drone, copies, decision)
+        for m in drone:
+            parts = decision.placement(m, rows, supplemental=True, index=copies) if stroke(m) else []
+            for part in parts:
+                append(dict(part, kept='drone stroke with no line placed on it'))
+                new.add(marks[-1]['id'])
+            if parts:
+                copies = Copies(marks, decision.reader.footprint)
+
+        def beside(ids, q, v):      # what line keep runs on from a raw stroke may not lie beside a placed line either
+            return bool(copies.off_line(q, v, copies.read(q, v, ids)[1]).any())
+        for grow in (linked, continuations) if new else ():
+            for m in grow(marks, decision, new, beside):
+                append(m)
+    if symbols is not None:
+        from .onetoone.drone_only import whole_symbols
+        shut = lambda m: pixels(decision.allowed, decision.camera.to_photo(walk(path_of(m), 0)[1]))[0].mean() < .5
+        closed = {r['id'] for r in rows}            # a placed arrow or symbol line keep refused is not painted, so it stands for nothing
+        dead = [m for m in marks if m['kind'] in ('arrow', 'symbol') and m['id'] in closed and shut(m)]
+        kept, more['drone_symbols'], gone = whole_symbols(symbols, [m for m in marks if not any(m is d for d in dead)], decision, lean, dead)
+        marks[:] = [m for m in marks if not any(m is d for d in gone)]
+        for m in kept:
+            append(dict(m, kept='only the photo shows this arrow or symbol'))
     return dict(result, marks=marks, counts=dict(Counter(m['tag'] for m in marks)),
                 line_keep=dict(ground=decision.receipt(), placement=cut_report(rows),
-                               **(dict(unproven=cut_report(decision.unproven)) if decision.named else {})))
+                               **(dict(unproven=cut_report(decision.unproven)) if decision.named else {}), **more))
 
 
 def paths_for_painter(marks):

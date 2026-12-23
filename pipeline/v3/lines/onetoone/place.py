@@ -7,7 +7,8 @@ separate kinds of paint that agree; otherwise it keeps its place in ``--today`` 
 piece by piece for missing drone paint.
 
 Used by ``python -m pipeline.v3.lines.magnet ... --aerial-first TRACE.json``; without that switch the magnet is untouched. The one
-command reaches it with ``from_front --aerial-first``. ``--follow-drone`` adds ``follow``; without it nothing here changes.
+command reaches it with ``from_front --aerial-first``. ``--follow-drone`` adds ``follow``; ``--keep-drone-trace`` and ``--keep-drone-symbols``
+hand line keep what only the drone shows (``drone_only``); without them nothing here changes.
 """
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
@@ -345,10 +346,12 @@ def better_symbols(result, today, photo, reach_ft=3., gain=1.15):
         dict(m, kept='the photo shows this symbol better') for ms in swap.values() for m in ms]
 
 
-def place(marks, photo, foot, height, s, today=None, aerial_ft=None, ground=None, decision=None, drone=None, covers=None):
+def place(marks, photo, foot, height, s, today=None, aerial_ft=None, ground=None, decision=None, drone=None, covers=None, raw=None,
+          symbols=False):
     """Returns (result marks, group records, summary, surface). ``aerial_ft``: the aerial's own pixel size;
     ``ground``: 1 where the photo shows the lot's ground or something standing on it that is not a building. ``drone``: the
-    drone trace's lines, only when placed lines may follow them (``follow``); ``covers``: 1 under a car, pole or wire."""
+    drone trace's lines, only when placed lines may follow them (``follow``); ``covers``: 1 under a car, pole or wire.
+    ``raw``: the drone trace's strokes as marks, for line keep; ``symbols``: line keep also gets the arrows and symbols the drone saw."""
     size = photo.im.shape[1::-1]
 
     def inside(p):              # any real stretch of it: a long row line may leave the picture at one end
@@ -442,7 +445,13 @@ def place(marks, photo, foot, height, s, today=None, aerial_ft=None, ground=None
             from .follow import doubles, without_returns
             before = [np.array(p) for p in followed['before'].values()]
             extra, followed['copies_held_back'] = without_returns(extra, before, [np.array(p) for p in followed['after'].values()])
-        refined = refine(dict(marks=result), decision, extra, prior_cuts=refused)
+        seen = None
+        if symbols:                 # the prior's own, then any the prior lost
+            seen = [m for m in extra if m['kind'] in GLYPHS and m.get('tag') in ('both', 'drone-only')]
+            have = {x['id'] for m in seen for x in m['sources']}
+            seen += [m for m in raw or () if m['kind'] in GLYPHS and m['id'] not in have]
+        refined = refine(dict(marks=result), decision, extra, prior_cuts=refused, drone=raw, symbols=seen,
+                         lean=lambda q: np.linalg.norm(q-foot, axis=1)/height)
         result, keep = refined['marks'], refined['line_keep']
         if followed and followed['after']:
             followed['returned_doubles'] = doubles(result, before, followed['after'])
@@ -474,7 +483,15 @@ def run(a, photo_im, mask, ground, focal_px, homography, put, decision=None, cov
     if covers is not None:
         from ..magnet.io import read_lines
         drone = read_lines(json.loads(a.drone.read_text()), 'drone')
-    result, records, summary, surface = place(marks, photo, foot, height, s, today, doc.get('feet_per_pixel'), ground, decision, drone, covers)
+    raw = None
+    if a.keep_drone_trace:          # the list the magnet route gives line keep
+        from ..magnet.io import read_lines, retraces
+        lines = read_lines(json.loads(a.drone.read_text()), 'drone', grids=not a.explicit_drone_only)
+        lines += retraces(json.loads(a.retraces.read_text())) if a.retraces else []
+        raw = [dict(id=m.id, kind=m.kind, group=m.group, tag='drone-only', ground_ft=m.pts.tolist(),
+                    sources=[dict(id=m.id, layer='drone', source=m.source)]) for m in lines]
+    result, records, summary, surface = place(marks, photo, foot, height, s, today, doc.get('feet_per_pixel'), ground, decision, drone, covers,
+                                              raw, a.keep_drone_symbols)
     if converted:
         summary['trace_converted'] = converted
     a.out.mkdir(parents=True, exist_ok=True)

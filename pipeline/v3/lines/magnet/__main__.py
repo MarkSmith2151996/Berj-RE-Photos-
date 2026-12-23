@@ -127,6 +127,10 @@ def main():
                    'groups instead of merging traces (lines/onetoone); --prior is then the placement kept for unproven groups')
     p.add_argument('--follow-drone',action='store_true',help='Off by default, only with --aerial-first: a placed line that sits 2 to 9 in '
                    'beside its own stroke in --drone, near or in the middle distance, bends gently onto it (onetoone/follow.py)')
+    p.add_argument('--keep-drone-trace',action='store_true',help='Off by default, only with --aerial-first and --line-keep: line keep also '
+                   'gets the raw --drone trace; a copy of a placed line is listed, not drawn (onetoone/drone_only.py)')
+    p.add_argument('--keep-drone-symbols',action='store_true',help='Off by default, only with --aerial-first and --line-keep: line keep keeps '
+                   'an arrow or symbol only the drone shows, whole, where the photo shows its paint and none is placed')
     p.add_argument('--explicit-drone-only',action='store_true',help='Replay a trace using only explicit strokes, no grid expansion')
     p.add_argument('--line-keep',action='store_true',help='Retain original paint; embed shared ground and cut ledger for natural render')
     a = p.parse_args()
@@ -134,6 +138,8 @@ def main():
         p.error('frame must be X0 Y0 X1 Y1 with positive width and height')
     if a.follow_drone and not a.aerial_first:
         p.error('--follow-drone corrects the --aerial-first placement and needs it')
+    if (a.keep_drone_trace or a.keep_drone_symbols) and not (a.aerial_first and a.line_keep):
+        p.error('--keep-drone-trace and --keep-drone-symbols need --aerial-first and --line-keep')
     if a.line_keep and not a.lot:
         p.error('--line-keep needs --lot')
     run(a)

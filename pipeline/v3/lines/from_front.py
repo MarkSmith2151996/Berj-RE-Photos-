@@ -2,7 +2,8 @@
 
 Two placement routes. By default the magnet merges the drone and aerial traces. With ``--aerial-first TRACE`` (off by default) that
 same placement runs first, only to give the groups the photo can't prove somewhere to fall back on, and then ``onetoone.place`` lays
-whole groups of the one-to-one aerial trace over one height surface. ``--follow-drone`` (off by default) adds its small correction.
+whole groups of the one-to-one aerial trace over one height surface. ``--follow-drone`` (off by default) adds its small correction,
+and ``--keep-drone-trace`` and ``--keep-drone-symbols`` (off by default) hand line keep what only the drone shows.
 The route never falls back to the other one: if a step fails, the command stops with that step's name. ``route.json`` records the
 route, where the prior came from and the hash of every input; it is written last, so a folder without it holds no finished run of
 this route.
@@ -118,6 +119,10 @@ def main(argv=None) -> int:
                    'groups the photo cannot prove instead of making one')
     p.add_argument('--follow-drone', action='store_true', help='off by default, with --aerial-first: a line 2 to 9 in beside its own drone '
                    'stroke, near or in the middle distance, bends gently onto it (lines/onetoone/follow.py)')
+    p.add_argument('--keep-drone-trace', action='store_true', help='off by default, with --aerial-first and --line-keep: line keep also gets '
+                   'the raw drone trace, and lists a copy of a placed line instead of drawing it (lines/onetoone/drone_only.py)')
+    p.add_argument('--keep-drone-symbols', action='store_true', help='off by default, with --aerial-first and --line-keep: an arrow or symbol '
+                   'only the drone shows is kept, whole, where the photo shows its paint and none is placed (same file)')
     p.add_argument('--line-keep', action='store_true')
     p.add_argument('--neutral-paint', action='store_true')
     p.add_argument('--flat', action='store_true')
@@ -131,6 +136,9 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
     if (a.prior or a.follow_drone) and not a.aerial_first:
         p.error('--prior and --follow-drone belong to the --aerial-first route')
+    more = [f for f, on in (('--keep-drone-trace', a.keep_drone_trace), ('--keep-drone-symbols', a.keep_drone_symbols)) if on]
+    if more and not (a.aerial_first and a.line_keep):
+        p.error(f'{" and ".join(more)}: only with --aerial-first and --line-keep')
     if a.aerial_first and a.result:
         p.error('--result is already placed; --aerial-first places lines. Use one of them')
     missing = []
@@ -221,9 +229,11 @@ def main(argv=None) -> int:
                                       path=str(prior), sha256=sha(prior)),
                            inputs={k: dict(path=str(v), sha256=sha(v)) for k, v in inputs.items() if v is not None},
                            handoff=dict(path=str(root / 'handoff.json'), sha256=sha(root / 'handoff.json')))
+            if more:
+                receipt['line_keep_also_gets'] = more
             step = 'placing the aerial trace'
             run('magnet', *common, *reading, *sources, *keep, *flags(aerial_first=a.aerial_first, prior=prior, out=result.parent),
-                *(['--follow-drone'] if a.follow_drone else []))
+                *(['--follow-drone'] if a.follow_drone else []), *more)
             receipt.update(groups=proven_groups(result.parent, a.aerial_first), result_sha256=sha(result),
                            trace_converted=load(result.parent / 'magnet_log.json')['summary'].get('trace_converted'))
             traces = flags(drone=a.drone, aerial=lookup_trace(a.aerial_first, None if a.prior else a.aerial, result.parent / 'lookup.json'))
