@@ -183,6 +183,8 @@
 
 ## Change archive
 
+- RE-098: diagnostic-only line-level paint comparison found 14 observed stroke candidates but noisy multi-foot assignments; no paint ranking was established. See shared `RE-098/report.md`.
+
 - RE-096: traced nine seeded Fraser poles; car overlap fell, but paint overlap increased and endpoints/hardware were missed. Six vision sessions, zero generations. See shared `RE-096/report.md`.
 
 - RE-100: added the off-by-default `anchored.paint_gate` line acceptance check. The Fraser run evaluated 118 changed line records; none had qualifying in-gate paint evidence, so all RE-083 prior lines stayed. All 92 shared prior corners passed; the upper-left maximum gap was 0.264 ft against a 0.309 ft local tolerance. The off render reproduced RE-097 byte for byte. Fraser verdict: HOLD because no detector match supported an improvement. See shared `RE-100/report.md` and `RE-100/chat/`.
@@ -221,6 +223,8 @@
 
 ## Last 10 Changes
 
+- RE-110: window finder v9 prototype failed all three blind rounds (57.0% average, 0/9 at 92%). On the original 13 practice fronts it raised 91.3% to 92.8% without a drop. See shared `RE-110/report.md` and private `prototypes/window-finder-2026-12-22/` for code, keys, scores and comparisons.
+
 - RE-111: model-free front-to-lines handoff and line runner, checked on stored fronts. The artifact/CLI flow works; rendered acceptance failed. See shared `RE-111/report.md` for coverage, remaining spills and private crops.
 - RE-109: added opt-in `--line-keep` in placement and painting with a shared ground receipt and length-based cut and score ledgers. Fraser failed the 95% gate; the rendered trace diagnostic reached 93.9% coverage overall and 95.4% at the sign, with a limited non-adjudicated census. Baldwin had a modest diagnostic gain; no unused photo supplied a camera plus trace. See shared `RE-109/report.md` and private `RE-109/`.
 - RE-108: report-only blind inventory failed on all 23 originals. GPT kept 947/1,436 provisional key items, marked 42 for removal and missed 447. It kept something at all seven reference cart returns but recognized only three as returns. See shared `RE-108/report.md` and private review `RE-108/`.
@@ -253,7 +257,6 @@
 
 ## Earlier Changes
 
-- RE-098: diagnostic-only line-level paint comparison found 14 observed stroke candidates but noisy multi-foot assignments; no paint ranking was established. See shared `RE-098/report.md`.
 - RE-083: traced the Fraser west lot (the part outside RE-067's screenshot) from two new v22-scale Google frames with RE-067's chain, merged it with the frozen RE-067 trace, and reran the unchanged RE-080 magnet. West-lot held-out distance improved from 0.228 to 0.166 ft; undrawn paint, bare share and doubles stayed about level. The blind check tied in all four sectors. See shared `RE-083/report.md` and private `RE-083/`.
 
 - RE-081: measured stages 1–6 on all 23 Pattah photos without changing the pipeline. Twenty-one reached self-check; every photo received a blind grade. See shared `RE-081/report.md` for the ranked weaknesses and private review pictures.
