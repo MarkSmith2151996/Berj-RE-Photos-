@@ -223,6 +223,9 @@
 
 ## Last 10 Changes
 
+- RE-113: Fraser combined proof (no pipeline code). The 91.96 name-first clean lot plus the frozen Line Keep v2 lines, with a new object layer, beat RE-087 for 3 of 3 blind reviewers and in 12 of 12 areas. 0 pixels changed outside the paint; coverage 92.33% lot and 95.03% sign, a thin pass on the lot bar. Object outlines are partly hand-drawn. See shared `RE-113/report.md`, private `/mnt/e/RE-113-private/` and folder `RE-113` in ourlian-review.
+- RE-112: the front-to-lines handoff no longer erases real paint. Ground is judged by what it can carry (concrete is not a veto), standing objects are fitted to their own pixels, wires get their own matte, and line keep reports real block reasons with a three-way evidence result. Fraser full automatic: 93.61% lot / 95.78% sign (RE-111: 87.90% / 71.00%), all 29 arrows back. Still a FAIL: lot bar 93.9% missed, small spills remain. See shared `RE-112/report.md`; private `/mnt/e/RE-112-private/`.
+
 - RE-110: window finder v9 prototype failed all three blind rounds (57.0% average, 0/9 at 92%). On the original 13 practice fronts it raised 91.3% to 92.8% without a drop. See shared `RE-110/report.md` and private `prototypes/window-finder-2026-12-22/` for code, keys, scores and comparisons.
 
 - RE-111: model-free front-to-lines handoff and line runner, checked on stored fronts. The artifact/CLI flow works; rendered acceptance failed. See shared `RE-111/report.md` for coverage, remaining spills and private crops.
@@ -234,9 +237,6 @@
 - RE-106: report-only limited clear failed Fraser, Eastpointe and Baldwin. All three clears replayed byte-for-byte and all nine variants preserved daylight outside their masks. Both blind reviewers preferred current on each and frozen RE-055 on Baldwin. Shadows, tonal outlines and broken fixtures remain. See shared `RE-106/report.md` and private review `RE-106/`.
 - RE-105: report-only audit of stored Fraser, Baldwin, Footlocker and practice routes. The front CLI does not invoke the archived natural-render handoff. Recomputed the two Fraser pad-edge losses (385 and 133 exact RGB pixels per wipe) and confirmed stale inspection hashes on Fraser RE-082 and Baldwin. Diagram, replay inventory and ranked defects are in shared `RE-105/`; crop proof is in private `ourlian-review/RE-105/`.
 - RE-104: report-only Fraser paint-evidence audit on 456 pieces and 97 whole markings with two blind Claude Code reviewers. Below-threshold lightness and the pavement gate both caused measured misses; 0 of 35 agreed-paint pieces tagged blue exceeded the threshold. Geometry attribution stayed on HOLD: the local search recovered 18 of 20 planted offsets but accepted 2 of 20 decoys. See shared `RE-104/report.md` and private review `RE-104/`.
-- RE-103: report-only stage write-authority audit across three Fraser routes and Baldwin. It measured grade-adjusted native raster changes, confirmed the two Fraser wipe-pad overlaps (518 px per route), and verified that RE-058 foreground RGBA carries slab RGB rather than an original-photo restoration layer. See shared `RE-103/report.md` and private review `RE-103/`.
-- RE-102: added the isolated report-only ERT package and tested 9,699 Fraser pieces after blind labels were pinned. Proposed targets failed; the 11 upper-left clear-no-paint drops were blue and ERT-abstained or were vehicle-covered. No production consumer changed. See shared `RE-102/report.md` and private review `RE-102/`.
-- RE-100: added an opt-in camera-scaled paint gate for changed line traces. On stored Fraser traces, all 118 changes were rejected for lack of qualifying paint evidence; 92 shared corners passed and the gate-off render matched RE-097 byte for byte. Verdict HOLD. See shared `RE-100/report.md` and `RE-100/chat/`.
 
 ## Earlier sector experiments
 
@@ -256,6 +256,9 @@
 - RE-057: added `python -m pipeline.v3.lines finish`, one command that puts parking lines on the clean slab and checks them sector by sector (visibility map, each line measured on its own, striped areas measured from photo paint, numeric checks, planted mistakes, two-of-three independent reviewer votes, fresh and worn paint). Ran on Fraser and, unchanged, on Baldwin Commons. Fraser 5 of 15 sectors passed, Baldwin 1 of 9; the 220-call reviewer budget was used up. The `loop` command now also writes its lines as a layer and a marks list, stripes every piece of a zone, and has `--replay`. See the private `RE-057/report.md`.
 
 ## Earlier Changes
+
+- RE-103: report-only stage write-authority audit across three Fraser routes and Baldwin. It measured grade-adjusted native raster changes, confirmed the two Fraser wipe-pad overlaps (518 px per route), and verified that RE-058 foreground RGBA carries slab RGB rather than an original-photo restoration layer. See shared `RE-103/report.md` and private review `RE-103/`.
+- RE-102: added the isolated report-only ERT package and tested 9,699 Fraser pieces after blind labels were pinned. Proposed targets failed; the 11 upper-left clear-no-paint drops were blue and ERT-abstained or were vehicle-covered. No production consumer changed. See shared `RE-102/report.md` and private review `RE-102/`.
 
 - RE-083: traced the Fraser west lot (the part outside RE-067's screenshot) from two new v22-scale Google frames with RE-067's chain, merged it with the frozen RE-067 trace, and reran the unchanged RE-080 magnet. West-lot held-out distance improved from 0.228 to 0.166 ft; undrawn paint, bare share and doubles stayed about level. The blind check tied in all four sectors. See shared `RE-083/report.md` and private `RE-083/`.
 
@@ -323,7 +326,8 @@
 
 ## Known Issues
 
-- RE-111: a handoff can only protect what front masks supplied. In particular, the Baldwin Gratiot sign face was not covered by the clear's attachment labels; front-only handoffs do not contain wire mattes. Do not treat a passing raster containment count as visual sign-off.
+- RE-112: the handoff's object mask follows the original photo. Where the clear removed a permanent thing (Fraser's cart returns), lines keep a short gap in the clean photo. A line that is entirely under vehicles can take its colour from them (`lines/natural/magnet.py` colour vote). Hoover: one bright stall divider beside a lamp pole is still labelled as an object. The sign shaft edge, pad edge and a roof cap still take a few pixels of paint.
+- RE-111: a handoff can only protect what front masks supplied. Do not treat a passing raster containment count as visual sign-off.
 - RE-107: blue paint scores on the Fraser aerial are unproven (85% cold agreement, 92% needed), and the blind inventory misses about half of removed blue lines. Thirteen marking groups, mostly rear and outparcel, can't be proven on the drone photo and keep RE-087's marks when `--aerial-first` is on.
 
 - RE-100: the opt-in line gate is implemented and byte-verified off, but the stored Fraser detector set matched none of 118 changed line records. Keep it off for production decisions until the visible paint detector is independently reviewed and calibrated; the Fraser comparison remains HOLD.
