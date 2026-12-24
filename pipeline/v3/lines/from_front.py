@@ -7,6 +7,9 @@ and ``--keep-drone-trace`` and ``--keep-drone-symbols`` (off by default) hand li
 The route never falls back to the other one: if a step fails, the command stops with that step's name. ``route.json`` records the
 route, where the prior came from and the hash of every input; it is written last, so a folder without it holds no finished run of
 this route.
+
+``--clean-lot NAMES`` (off by default) cleans the lot once more after placement, with the handoff's wires and this run's own paint
+layer (``lotclean``), and the painter then works on that picture instead of the front half's.
 """
 from __future__ import annotations
 
@@ -123,6 +126,8 @@ def main(argv=None) -> int:
                    'the raw drone trace, and lists a copy of a placed line instead of drawing it (lines/onetoone/drone_only.py)')
     p.add_argument('--keep-drone-symbols', action='store_true', help='off by default, with --aerial-first and --line-keep: an arrow or symbol '
                    'only the drone shows is kept, whole, where the photo shows its paint and none is placed (same file)')
+    p.add_argument('--clean-lot', type=Path, metavar='NAMES', help='off by default: after placement, clean the lot again with the wires and '
+                   'the paint this run found (lines/lotclean) and paint on that picture; NAMES lists the permanent things in the photo')
     p.add_argument('--line-keep', action='store_true')
     p.add_argument('--neutral-paint', action='store_true')
     p.add_argument('--flat', action='store_true')
@@ -141,8 +146,10 @@ def main(argv=None) -> int:
         p.error(f'{" and ".join(more)}: only with --aerial-first and --line-keep')
     if a.aerial_first and a.result:
         p.error('--result is already placed; --aerial-first places lines. Use one of them')
+    if a.clean_lot and a.slab:
+        p.error('--clean-lot makes the clean photo and --slab gives one. Use one of them')
     missing = []
-    for role in ('handoff', 'camera', 'out', 'result', 'drone', 'aerial', 'aerial_first', 'prior', 'slab', 'extra_pavement', 'paint_pavement'):
+    for role in ('handoff', 'camera', 'out', 'result', 'drone', 'aerial', 'aerial_first', 'prior', 'slab', 'clean_lot', 'extra_pavement', 'paint_pavement'):
         value = getattr(a, role)
         name = '--' + role.replace('_', '-')
         required = role in ('handoff', 'camera', 'out') or (a.result is None and role in ('drone', 'aerial') and not (role == 'aerial' and a.prior))
@@ -165,6 +172,8 @@ def main(argv=None) -> int:
         if inside_repo(out) or any(out.is_relative_to(d) or d.is_relative_to(out) for d in (root, front)):
             raise StageError('--out must be a separate private folder outside the front run, handoff and source repository')
         files, frame = read_handoff(root)
+        if a.clean_lot and 'wires' not in files:
+            raise StageError('--clean-lot needs the wires of a newer handoff; make the handoff again')
         if a.slab and photo_record(a.slab)['frame'] != list(frame):
             raise StageError(f'--slab: frame does not match handoff: {a.slab}')
         for layer in (a.extra_pavement, a.paint_pavement):
@@ -242,9 +251,21 @@ def main(argv=None) -> int:
             run('magnet', *common, *reading, *traces, *keep, *flags(out=result.parent))
         run('natural', 'magnet', *common, *reading, *traces, *keep, *flags(result=result, out=marks),
             *(['--neutral-paint'] if a.neutral_paint else []))
-        run('natural', 'render', *common, *masks, *keep, *flags(marks=marks, slab=a.slab or files['clean'], out=out,
-            preset=a.preset, visibility=a.visibility, pavement_ground=a.pavement_ground, name=a.name,
-            extra_pavement=a.extra_pavement, paint_pavement=a.paint_pavement), *(['--flat'] if a.flat else []))
+        def paint(slab, folder):
+            run('natural', 'render', *common, *masks, *keep, *flags(marks=marks, slab=slab, out=folder,
+                preset=a.preset, visibility=a.visibility, pavement_ground=a.pavement_ground, name=a.name,
+                extra_pavement=a.extra_pavement, paint_pavement=a.paint_pavement), *(['--flat'] if a.flat else []))
+        slab = a.slab or files['clean']
+        if a.clean_lot:
+            for end in ('.png', '_2048.jpg'):           # a cleaner that fails must not leave an earlier picture as the result
+                (out / f"{a.name or 'render'}{end}").unlink(missing_ok=True)
+            step, layer = 'cleaning the lot', out / 'lotclean' / 'layer'
+            layer.mkdir(parents=True, exist_ok=True)
+            paint(slab, layer)
+            run('lotclean', *flags(front=front, wires=files['wires'], paint=layer / f"{a.name or 'render'}_paint_layer.png",
+                                   names=a.clean_lot, out=out / 'lotclean'))
+            step, slab = 'painting the cleaned lot', out / 'lotclean' / 'clean.png'
+        paint(slab, out)
     except (subprocess.CalledProcessError, StageError) as error:
         if a.aerial_first:
             print(f'from_front: the aerial-first route failed while {step}: {error}\nThe other route was not used in its place.', file=sys.stderr, flush=True)
