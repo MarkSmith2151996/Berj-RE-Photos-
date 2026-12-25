@@ -1,0 +1,27 @@
+{
+ "read_on": "2026-12-25",
+ "sources": ["https://platform.claude.com/docs/en/about-claude/pricing", "https://developers.openai.com/api/docs/pricing"],
+ "unit": "US dollars per million tokens, standard list price",
+ "claude": {
+  "claude-fable-5-2": {"input": 8, "write_5m": 10, "write_1h": 16, "read": 0.2, "output": 40},
+  "claude-opus-5-6": {"input": 4, "write_5m": 5, "write_1h": 8, "read": 0.2, "output": 20},
+  "claude-sonnet-5-6": {"input": 2, "write_5m": 2.5, "write_1h": 4, "read": 0.1, "output": 10}
+ },
+ "gpt": {
+  "gpt-6.3-astra": {"input": 8, "cached": 0.4, "output": 40},
+  "gpt-6.2-astra": {"input": 8, "cached": 0.4, "output": 40},
+  "gpt-6-astra": {"input": 10, "cached": 1, "output": 50},
+  "gpt-6.2-sol": {"input": 2, "cached": 0.1, "output": 10},
+  "gpt-6.1-sol": {"input": 2, "cached": 0.1, "output": 10},
+  "gpt-6-sol": {"input": 2, "cached": 0.2, "output": 10},
+  "gpt-6.1-terra": {"input": 1, "cached": 0.05, "output": 5},
+  "gpt-6-luna": {"input": 0.1, "cached": 0.01, "output": 0.5},
+  "gpt-5.6-sol": {"input": 5, "cached": 0.5, "output": 30},
+  "gpt-5.5": {"input": 5, "cached": 0.5, "output": 30},
+  "gpt-5.4": {"input": 2.5, "cached": 0.25, "output": 15},
+  "gpt-5.3-codex": {"input": 1.75, "cached": 0.175, "output": 14}
+ },
+ "gpt_unknown_model": {"input": 8, "cached": 0.4, "output": 40},
+ "picture_estimate": 0.25,
+ "picture_note": "The receipt does not say which picture model or quality was used, so each picture counts as $0.25: OpenAI's listed price for a large high-quality GPT Image 1 picture. It is an estimate."
+}

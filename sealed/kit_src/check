@@ -1,0 +1,379 @@
+#!/opt/venv/bin/python
+"""Checking tools: tiles, checklist, cards, versions, change checks and the finish check. `kit/check --help` lists them."""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+import cv2 as cv
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+Image.MAX_IMAGE_PIXELS = None
+JOB = Path(os.environ.get('SEALED_JOB', '/job'))
+CATEGORIES = {1: 'Overall look at listing size', 2: 'Tone, color, light, shadows that agree with each other',
+              3: 'Sky, horizon, tree line, background', 4: 'Walls, roofs, awnings, rooftop units', 5: 'Glass, frames, doors, posters, signs',
+              6: 'Vehicles, people, clutter and their shadows', 7: 'Pavement, concrete, joints, cracks, stains, drains',
+              8: 'Poles, lamps, wires, corrals, bollards, curbs, wheel stops', 9: 'Parking layout: lines, arrows, hatching, accessible spaces',
+              10: 'Paint look: color, edge, wear, width'}
+STATUSES = ('fine', 'corrected', 'unresolved', 'not applicable')
+HANDOVER = ('final.png', 'final.jpg', 'replay.sh', 'changes.md', 'inferred.md', 'unresolved.md')
+
+
+def original() -> Path:
+    found = sorted((p for p in JOB.glob('original.*') if p.stem == 'original' and p.suffix.lower() in ('.jpg', '.jpeg', '.png', '.tif', '.tiff', '.webp')),
+                   key=lambda p: os.access(p, os.W_OK))              # the client's photo is the one that cannot be written
+    if not found:
+        sys.exit('no original.* in the job folder')
+    return found[0]
+
+
+def pixels(path) -> np.ndarray:
+    path = Path(path)
+    path = path if path.is_absolute() or path.exists() else JOB / path
+    with Image.open(path) as im:
+        return np.asarray(ImageOps.exif_transpose(im).convert('RGB'))
+
+
+def mask(path, shape) -> np.ndarray:
+    path = Path(path) if Path(path).exists() else JOB / path
+    with Image.open(path) as im:
+        m = np.asarray(im.convert('L')) > 0
+        if 'A' in im.getbands() or 'transparency' in im.info:      # a cut-out: only what can be seen counts
+            m &= np.asarray(im.convert('RGBA'))[..., 3] > 0
+    if m.shape != shape:
+        sys.exit(f'{path}: the mask is {m.shape[1]} x {m.shape[0]}, the photo is {shape[1]} x {shape[0]}')
+    return m
+
+
+def save_json(path: Path, value) -> None:
+    part = path.with_suffix('.part')
+    part.write_text(json.dumps(value, indent=1))
+    part.replace(path)
+
+
+def load(path: Path, other):
+    return json.loads(path.read_text()) if path.is_file() else other
+
+
+def sha(path: Path) -> str:
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+
+# ------------------------------------------------------------ tiles and checklist
+def cut(w: int, h: int) -> list[list[int]]:
+    """Overlapping tiles (about 15%). A small photo gets smaller tiles, so each is seen at 2x."""
+    tw, th = (1600, 1200) if w >= 3000 else (1000, 750)
+
+    def starts(n, t):
+        if n <= t:
+            return [0]
+        k = int(np.ceil((n - t) / (t * .85))) + 1
+        return [round(i * (n - t) / (k - 1)) for i in range(k)]
+    return [[x, y, min(w, x + tw), min(h, y + th)] for y in starts(h, th) for x in starts(w, tw)]
+
+
+def tiles(a) -> int:
+    h, w = pixels(original()).shape[:2]
+    found = {f'T{i:02d}': b for i, b in enumerate(cut(w, h), 1)}
+    (JOB / 'tiles.txt').write_text(f'photo {w} x {h}\n' + '\n'.join(f'{k}  {b[0]} {b[1]} {b[2]} {b[3]}' for k, b in found.items()) + '\n')
+    path = JOB / 'ledger.json'
+    if not path.exists():
+        save_json(path, dict(categories=CATEGORIES, tiles={k: dict(box=b, cells={str(c): dict(status='', why='') for c in CATEGORIES}) for k, b in found.items()}))
+    print((JOB / 'tiles.txt').read_text() + 'ledger.json holds one cell for every tile and category; fill it with `kit/check mark`')
+    return 0
+
+
+def mark(a) -> int:
+    path = JOB / 'ledger.json'
+    ledger = load(path, None) or sys.exit('run `kit/check tiles` first')
+    if a.status in STATUSES[2:] and not a.why:
+        sys.exit(f'"{a.status}" needs --why')
+    names = list(ledger['tiles']) if a.tiles == 'all' else a.tiles.split(',')
+    cats = [str(c) for c in CATEGORIES] if a.categories == 'all' else a.categories.split(',')
+    for t in names:
+        for c in cats:
+            if t not in ledger['tiles'] or c not in ledger['tiles'][t]['cells']:
+                sys.exit(f'no cell {t}/{c}')
+            ledger['tiles'][t]['cells'][c] = dict(status=a.status, why=a.why or '')
+    save_json(path, ledger)
+    print(f'{len(names) * len(cats)} cells set, {len(blanks())} blank')
+    return 0
+
+
+def blanks() -> list[str]:
+    """Cells that do not count as filled. The tiles come from the photo, not from the ledger, so none can go missing."""
+    ledger = load(JOB / 'ledger.json', {})
+    with Image.open(original()) as im:
+        w, h = ImageOps.exif_transpose(im).size
+    out = []
+    for i, _ in enumerate(cut(w, h), 1):
+        cells = ledger.get('tiles', {}).get(f'T{i:02d}', {}).get('cells', {})
+        for c in CATEGORIES:
+            cell = cells.get(str(c)) or {}
+            if cell.get('status') not in STATUSES or (cell['status'] in STATUSES[2:] and not str(cell.get('why', '')).strip()):
+                out.append(f'T{i:02d}/{c}')
+    return out
+
+
+# ------------------------------------------------------------ cards
+def card(a) -> int:
+    """Original, before and after at the same place and size."""
+    box = [int(v) for v in a.box.split(',')]
+    parts = [('original', pixels(original()))] + ([('before', pixels(a.before))] if a.before else []) + [('after', pixels(a.after))]
+    x0, y0, x1, y1 = box
+    s = min(a.scale, 2480 / len(parts) / (x1 - x0), 2000 / (y1 - y0))
+    size = (max(1, round((x1 - x0) * s)), max(1, round((y1 - y0) * s)))
+    font = ImageFont.load_default(20)
+    sheet = Image.new('RGB', ((size[0] + 8) * len(parts), size[1] + 28), 'white')
+    draw = ImageDraw.Draw(sheet)
+    for i, (name, im) in enumerate(parts):
+        crop = Image.fromarray(im[max(0, y0):y1, max(0, x0):x1]).resize(size, Image.Resampling.LANCZOS if s < 1 else Image.Resampling.BICUBIC)
+        sheet.paste(crop, (i * (size[0] + 8), 28))
+        draw.text((i * (size[0] + 8) + 4, 2), f'{name}  {s:.2g}x', fill='black', font=font)
+    out = JOB / (a.out or f'cards/{x0}-{y0}-{x1}-{y1}.jpg')
+    out.parent.mkdir(parents=True, exist_ok=True)
+    sheet.save(out, quality=94, subsampling=0)
+    print(out.relative_to(JOB) if out.is_relative_to(JOB) else out)
+    return 0
+
+
+# ------------------------------------------------------------ change checks
+def outside(before, after, allowed) -> tuple[bool, str]:
+    a, b = pixels(before), pixels(after)
+    if a.shape != b.shape:
+        return False, f'the sizes differ: {a.shape[1]} x {a.shape[0]} and {b.shape[1]} x {b.shape[0]}'
+    changed = (a != b).any(2)
+    bad = changed & ~mask(allowed, changed.shape)
+    if not bad.any():
+        return True, f'nothing changed outside the mask ({int(changed.sum())} pixels changed inside it)'
+    n, _, stats, _ = cv.connectedComponentsWithStats(cv.dilate(bad.astype(np.uint8), np.ones((9, 9), np.uint8)), 8)
+    worst = sorted(stats[1:n].tolist(), key=lambda r: -r[4])[:8]
+    return False, f'{int(bad.sum())} pixels changed outside the mask, in {n - 1} places. Largest boxes: ' + \
+        '; '.join(f'{x},{y},{x + w},{y + h}' for x, y, w, h, _ in worst)
+
+
+def likeness(a: np.ndarray, b: np.ndarray, m: np.ndarray) -> float:
+    """How alike the fine shapes inside the mask are (1 = the same), whatever the light."""
+    def detail(im):
+        g = cv.cvtColor(im, cv.COLOR_RGB2GRAY).astype(np.float32)
+        return cv.GaussianBlur(g, (0, 0), 1.2) - cv.GaussianBlur(g, (0, 0), 8)
+    p, q = detail(a)[m], detail(b)[m]
+    p, q = p - p.mean(), q - q.mean()
+    return float((p * q).sum() / (np.sqrt((p * p).sum() * (q * q).sum()) + 1e-6))
+
+
+def pieces(m: np.ndarray) -> list[tuple[list[int], np.ndarray]]:
+    """The separate things in one mask, so that one car that came back is not averaged away by eleven that did not."""
+    n, labels, stats, _ = cv.connectedComponentsWithStats(cv.dilate(m.astype(np.uint8), np.ones((5, 5), np.uint8)), 8)
+    out = []
+    for i, (x, y, w, h, area) in enumerate(stats[1:n].tolist(), 1):
+        part = (labels[y:y + h, x:x + w] == i) & m[y:y + h, x:x + w]
+        if part.sum() >= 40:
+            out.append(([x, y, x + w, y + h], part))
+    return out
+
+
+def removed(a) -> int:
+    """Put a removed thing on the list, with its mask and a version in which it is already gone."""
+    first, clean = pixels(original()), pixels(a.version)
+    found = pieces(mask(a.mask, first.shape[:2]))
+    if not found:
+        sys.exit('the mask is empty')
+    parts = [dict(box=b, likeness_when_removed=round(likeness(first[b[1]:b[3], b[0]:b[2]], clean[b[1]:b[3], b[0]:b[2]], m), 3)) for b, m in found]
+    still = [p for p in parts if p['likeness_when_removed'] > .6]
+    if still and not a.sure:
+        sys.exit(f"not listed: {len(still)} of {len(parts)} places still look like the original, for example {still[0]['box']} ({still[0]['likeness_when_removed']:.2f}). "
+                 'Give a version in which the thing is gone, or add --sure')
+    folder = JOB / 'removed'
+    folder.mkdir(exist_ok=True)
+    rows = load(folder / 'list.json', [])
+    name = f'{len(rows) + 1:03d}.png'
+    Image.fromarray(mask(a.mask, first.shape[:2]).astype(np.uint8) * 255).save(folder / name)
+    rows.append(dict(name=a.name, mask=name, version=a.version, parts=parts))
+    save_json(folder / 'list.json', rows)
+    print(f'{a.name}: {len(parts)} separate places listed')
+    return 0
+
+
+def returned(picture) -> tuple[bool, str]:
+    rows = load(JOB / 'removed/list.json', [])
+    if not rows:
+        return True, 'no removed things are listed yet (`kit/check removed`)'
+    first, now, back, settled, count = pixels(original()), pixels(picture), [], [], 0
+    if first.shape != now.shape:
+        return False, 'the picture is not the size of the original'
+    for r in rows:
+        for part, (b, m) in zip(r['parts'], pieces(mask(JOB / 'removed' / r['mask'], first.shape[:2]))):
+            count += 1
+            like = likeness(first[b[1]:b[3], b[0]:b[2]], now[b[1]:b[3], b[0]:b[2]], m)
+            if like > min(.85, max(.45, part['likeness_when_removed'] + .2)):
+                (settled if part.get('settled') else back).append(f"{r['name']} at {b[0]},{b[1]},{b[2]},{b[3]} (likeness {like:.2f}, was {part['likeness_when_removed']:.2f})"
+                                                                  + (f": settled, {part['settled']}" if part.get('settled') else ''))
+    text = f'{count} removed places checked, ' + ('none came back' if not back else 'CAME BACK: ' + '; '.join(back)
+                                                  + '. If you looked and it is not there (repainted lines can look alike), use `kit/check settle`')
+    return not back, text + (f'. Settled earlier: {"; ".join(settled)}' if settled else '')
+
+
+def settle(a) -> int:
+    """A false alarm you have looked at: say why, and it is listed with the hand-over instead of stopping it."""
+    path = JOB / 'removed/list.json'
+    rows, x, y = load(path, []), *[int(v) for v in a.place.split(',')[:2]]
+    hit = [p for r in rows if r['name'] == a.name for p in r['parts'] if p['box'][0] <= x <= p['box'][2] and p['box'][1] <= y <= p['box'][3]]
+    if not hit or len(a.why) < 10:
+        sys.exit('give the name, a place inside it (x,y) and a reason')
+    for p in hit:
+        p['settled'] = a.why
+    save_json(path, rows)
+    print(f'settled {a.name} at {hit[0]["box"]}')
+    return 0
+
+
+def one_pass(a) -> int:
+    before = a.before or accepted()
+    if not before:
+        sys.exit('nothing is accepted yet; give --before')
+    good = True
+    for ok, text in (outside(before, a.picture, a.mask), returned(a.picture)):
+        print('OK  ' if ok else 'BAD ', text)
+        good &= ok
+    return 0 if good else 1
+
+
+# ------------------------------------------------------------ versions
+def accepted() -> str:
+    path = JOB / 'accepted.txt'
+    return path.read_text().split()[0] if path.is_file() and path.read_text().split() else ''
+
+
+def save(a) -> int:
+    """Keep a picture as the next numbered version. Nothing is ever overwritten."""
+    im = pixels(a.picture)
+    if im.shape != pixels(original()).shape:
+        sys.exit('the picture is not the size of the original')
+    folder = JOB / 'versions'
+    folder.mkdir(exist_ok=True)
+    rows = load(folder / 'list.json', [])
+    number = max([0] + [int(p.stem) for p in folder.glob('[0-9]*.png') if p.stem.isdigit()]) + 1
+    path = folder / f'{number:03d}.png'
+    part = folder / f'{number:03d}.part'
+    Image.fromarray(im).save(part, 'PNG', compress_level=3)
+    part.rename(path)
+    rows.append(dict(version=f'versions/{path.name}', note=a.note, sha256=sha(path), time=datetime.now().isoformat(timespec='seconds')))
+    save_json(folder / 'list.json', rows)
+    print(f'saved versions/{path.name}')
+    if a.accept:
+        (JOB / 'accepted.txt').write_text(f'versions/{path.name}  {a.note}\n')
+        print('accepted')
+    return 0
+
+
+def accept(a) -> int:
+    path = JOB / a.version
+    if not path.is_file() or path.parent != JOB / 'versions':
+        sys.exit('give a file in versions/')
+    (JOB / 'accepted.txt').write_text(f'{a.version}  {a.note}\n')
+    print(f'accepted {a.version}')
+    return 0
+
+
+# ------------------------------------------------------------ finish
+def finish(a) -> int:
+    """The job is accepted only when no checklist cell is blank and everything in the hand-over list is there."""
+    problems = []
+    empty = blanks()
+    if empty:
+        problems.append(f'{len(empty)} blank checklist cells: ' + ' '.join(empty))
+    size = pixels(original()).shape
+    for name in HANDOVER:
+        path = JOB / name
+        if path.is_symlink():
+            problems.append(f'{name} is a link; put a real copy there')
+        elif not path.is_file() or not path.stat().st_size:
+            problems.append(f'{name} is missing or empty')
+        elif name.startswith('final.'):
+            try:
+                if pixels(path).shape != size:
+                    problems.append(f'{name} is not {size[1]} x {size[0]}')
+            except OSError as e:
+                problems.append(f'{name} cannot be opened: {e}')
+    if not accepted():
+        problems.append('accepted.txt names no version')
+    if not problems and not np.array_equal(pixels(JOB / 'final.png'), pixels(JOB / accepted())):
+        problems.append(f'final.png is not the accepted version ({accepted()})')
+    if not problems:
+        gap = cv.absdiff(pixels(JOB / 'final.png'), pixels(JOB / 'final.jpg')).astype(np.float32)
+        if gap.mean() > 3 or cv.blur(gap, (25, 25)).max() > 25:
+            problems.append('final.jpg does not show the same picture as final.png; export it again')
+    ok, text = returned(JOB / 'final.png') if (JOB / 'final.png').is_file() else (True, '')
+    if not ok:
+        problems.append(text)
+    if problems:
+        print('NOT ACCEPTED\n- ' + '\n- '.join(problems))
+        (JOB / 'handover.json').unlink(missing_ok=True)
+        return 1
+    earlier = load(JOB / 'handover.json', {})
+    replay = earlier['replay'] if earlier.get('final_sha256') == sha(JOB / 'final.png') and earlier.get('replay') else 'not run'
+    if not a.no_replay:
+        out = Path('/tmp/replayed.png')
+        out.unlink(missing_ok=True)
+        try:
+            code = subprocess.run(['bash', str(JOB / 'replay.sh'), str(out)], cwd=JOB, capture_output=True, timeout=a.replay_seconds).returncode
+            replay = 'the same picture' if out.is_file() and np.array_equal(pixels(out), pixels(JOB / 'final.png')) else \
+                f'NOT the same (exit {code}, {"different pixels" if out.is_file() else "no picture at the path given as its first argument"})'
+        except subprocess.TimeoutExpired:
+            replay = f'not finished after {a.replay_seconds} s'
+    save_json(JOB / 'handover.json', dict(accepted=True, final_sha256=sha(JOB / 'final.png'), version=accepted(), replay=replay,
+                                          settled=[dict(name=r['name'], box=p['box'], why=p['settled']) for r in load(JOB / 'removed/list.json', []) for p in r['parts'] if p.get('settled')],
+                                          time=datetime.now().isoformat(timespec='seconds')))
+    print(f'ACCEPTED: no blank cells, all hand-over files present. replay.sh: {replay}')
+    return 0
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__)
+    sub = p.add_subparsers(dest='command', required=True)
+
+    def add(name, call, text):
+        q = sub.add_parser(name, help=text, description=text)
+        q.set_defaults(call=call)
+        return q
+    add('tiles', tiles, 'cut the photo into overlapping tiles (tiles.txt) and start the checklist (ledger.json)')
+    q = add('mark', mark, 'fill checklist cells: mark T01,T02 6,7 fine')
+    q.add_argument('tiles', help='T01,T02 or all'); q.add_argument('categories', help='1 to 10, comma list, or all')
+    q.add_argument('status', choices=STATUSES); q.add_argument('--why', help='needed for unresolved and not applicable')
+    add('blanks', lambda a: print('\n'.join(blanks()) or 'no blank cells') or 0, 'list the blank checklist cells')
+    q = add('card', card, 'one picture with original, before and after side by side')
+    q.add_argument('box', help='x0,y0,x1,y1'); q.add_argument('--before'); q.add_argument('--after', required=True)
+    q.add_argument('--scale', type=float, default=3); q.add_argument('--out')
+    q = add('outside', lambda a: (lambda r: print(r[1]) or (0 if r[0] else 1))(outside(a.before, a.after, a.mask)), 'nothing changed outside this mask')
+    q.add_argument('before'); q.add_argument('after'); q.add_argument('mask')
+    q = add('removed', removed, 'list a removed thing, so later passes can check that it stays gone')
+    q.add_argument('name'); q.add_argument('mask'); q.add_argument('version', help='a picture in which it is already gone')
+    q.add_argument('--sure', action='store_true', help='list it although it still looks like the original')
+    q = add('settle', settle, 'a false alarm of `returned` that you have looked at')
+    q.add_argument('name'); q.add_argument('place', help='x,y inside it'); q.add_argument('why')
+    q = add('returned', lambda a: (lambda r: print(r[1]) or (0 if r[0] else 1))(returned(a.picture)), 'nothing removed came back')
+    q.add_argument('picture')
+    q = add('pass', one_pass, 'both checks for one pass, against the accepted version')
+    q.add_argument('picture'); q.add_argument('mask'); q.add_argument('--before')
+    q = add('save', save, 'keep a picture as the next numbered version')
+    q.add_argument('picture'); q.add_argument('note'); q.add_argument('--accept', action='store_true')
+    q = add('accept', accept, 'make a saved version the accepted one')
+    q.add_argument('version'); q.add_argument('note', nargs='?', default='')
+    q = add('finish', finish, 'the hand-over check: blank cells, missing files, replay')
+    q.add_argument('--no-replay', action='store_true'); q.add_argument('--replay-seconds', type=int, default=500)
+    a = p.parse_args()
+    return a.call(a) or 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

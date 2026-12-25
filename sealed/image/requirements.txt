@@ -1,0 +1,13 @@
+numpy==2.5.5
+opencv-contrib-python-headless==5.1.0.95
+Pillow==13.0.0
+scipy==1.18.1
+shapely==2.2.0
+psd-tools==1.27.0
+psutil==7.2.2
+safetensors==0.8.0
+matplotlib==3.11.2
+networkx==3.7
+transformers==4.57.3
+ultralytics==8.4.223
+lap>=0.5.12

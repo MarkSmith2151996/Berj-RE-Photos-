@@ -1,0 +1,63 @@
+#!/opt/venv/bin/python
+"""Ask for a generated picture, a second pair of eyes, an overhead view or an inspector. The answer lands in requests/.
+
+  kit/ask picture OUT.png "prompt" IMAGE [IMAGE ...]
+  kit/ask look "question" IMAGE [IMAGE ...]
+  kit/ask inspect PICTURE            (the inspector sees only the original and this picture)
+  kit/ask overhead
+  kit/ask wait requests/inspect/...  (keep waiting for an answer that was not ready)
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from pipeline import desk          # noqa: E402
+
+
+def show(got: dict) -> int:
+    if got.get('ok') and got.get('answer_file'):
+        print(Path(got['answer_file']).read_text())
+    print(json.dumps({k: v for k, v in got.items() if k in ('ok', 'error', 'seconds', 'folder', 'file', 'left', 'note')}))
+    return 0 if got.get('ok') else 1
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest='kind', required=True)
+    q = sub.add_parser('picture'); q.add_argument('out', type=Path); q.add_argument('prompt'); q.add_argument('images', nargs='+')
+    q = sub.add_parser('look'); q.add_argument('prompt'); q.add_argument('images', nargs='+')
+    q.add_argument('--effort', choices=('low', 'medium', 'high'), default='low')
+    q = sub.add_parser('inspect'); q.add_argument('picture')
+    sub.add_parser('overhead')
+    q = sub.add_parser('wait'); q.add_argument('folder', type=Path)
+    for name in ('picture', 'look', 'inspect', 'wait'):
+        sub.choices[name].add_argument('--wait', type=float, default=560, help='seconds to wait here')
+    a = p.parse_args()
+    os.environ['DESK_SAYS'] = '1'
+    if a.kind == 'picture':
+        return show(desk.picture(a.images, a.prompt, a.out, a.wait))
+    if a.kind == 'look':
+        return show(desk.ask('look', a.images, a.prompt, a.wait, effort=a.effort))
+    if a.kind == 'inspect':
+        return show(desk.ask('inspect', [a.picture], '', a.wait))
+    if a.kind == 'overhead':
+        return show(desk.ask('overhead', timeout=60))
+    end = time.time() + a.wait
+    while time.time() < end and not (a.folder / 'receipt.json').is_file():
+        time.sleep(1)
+    if not (a.folder / 'receipt.json').is_file():
+        print('not ready yet')
+        return 1
+    got = json.loads((a.folder / 'receipt.json').read_text())
+    for key in ('answer_file', 'file'):
+        if got.get(key):
+            got[key] = str(a.folder / got[key])
+    return show(got)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
